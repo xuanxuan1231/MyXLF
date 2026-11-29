@@ -40,6 +40,7 @@ class HomeScreen extends StatefulWidget {
     required this.account,
     required this.loginResult,
     this.onAccountUpdated,
+    this.onSwitchAccount,
   });
 
   final Account account;
@@ -47,6 +48,9 @@ class HomeScreen extends StatefulWidget {
 
   /// 首页直接绑定 icourse 后同步最新账号。
   final void Function(Account account)? onAccountUpdated;
+
+  /// 绑定的未来学苑账号已属于其他档案时，切换到那个档案。
+  final void Function(Account, LoginResult)? onSwitchAccount;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -87,10 +91,26 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
+    if (!widget.account.hasXlfAccount) {
+      _loading = false;
+      _source = _HomeSource.icourse;
+    } else {
+      _load();
+    }
     if (widget.account.hasIcourseAccount) {
       _loadIcourse();
     }
+  }
+
+  /// 当前档案实际可用的数据源。
+  ///
+  /// 只登录未来学苑时不显示星立方与混合时间线，避免用户点到空页面；
+  /// 星立方档案仍保留未来学苑 / 混合入口，方便在首页直接补充绑定。
+  List<_HomeSource> get _availableSources {
+    if (!widget.account.hasXlfAccount) {
+      return const [_HomeSource.icourse];
+    }
+    return _HomeSource.values;
   }
 
   @override
@@ -158,6 +178,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _load() async {
+    if (!widget.account.hasXlfAccount) {
+      if (mounted) setState(() => _loading = false);
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
@@ -384,7 +408,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _selectSource(_HomeSource source) {
-    if (source == _source) return;
+    if (source == _source || !_availableSources.contains(source)) return;
     IcourseTelemetry.sourceSelected(source.name);
     setState(() => _source = source);
     if (source != _HomeSource.xlf &&
@@ -415,13 +439,22 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _openIcourseBind() async {
     IcourseTelemetry.bindScreenOpened('home');
-    final updated = await Navigator.of(context).push<Account>(
+    final result = await Navigator.of(context).push<IcourseLoginResult>(
       MaterialPageRoute(
-        builder: (_) => IcourseWebLoginScreen(account: widget.account),
+        builder: (_) => IcourseWebLoginScreen(
+          account: widget.account,
+          forceLogin: widget.account.hasIcourseAccount,
+        ),
         settings: const RouteSettings(name: 'Icourse Login'),
       ),
     );
-    if (updated == null || !mounted) return;
+    if (!mounted) return;
+    final updated = result?.account;
+    if (updated == null) return;
+    if (updated.username != widget.account.username) {
+      widget.onSwitchAccount?.call(updated, LoginResult.fromAccount(updated));
+      return;
+    }
     widget.onAccountUpdated?.call(updated);
     await _loadIcourse(force: true);
   }
@@ -617,7 +650,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildSourceSelector() {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final sources = _HomeSource.values;
+    final sources = _availableSources;
+    if (sources.length <= 1) return const SizedBox.shrink();
 
     return LayoutBuilder(
       builder: (context, constraints) => Padding(

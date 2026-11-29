@@ -3,21 +3,45 @@ import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
 
 import '../models/models.dart';
+import '../services/account_store.dart';
+import '../services/icourse_client.dart';
+import '../services/profile_login.dart';
 import '../services/xlf_client.dart';
 import '../theme/responsive.dart';
+import '../widgets/account_conflict_dialog.dart';
 import '../widgets/app_top_bar.dart';
+import '../widgets/beta_notice.dart';
 import '../widgets/session_recovery.dart';
+import 'icourse_web_login_screen.dart';
 import 'main_shell.dart';
+import 'profile_binding_screen.dart';
 
 /// 登录页（添加新账号或首次进入）。
+///
+/// 初始化阶段可以只登录星立方或未来学苑之一；登录成功后再选择把凭据
+/// 绑定到已有档案，或创建一个新档案。
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key, this.initialError, this.initialUsername});
+  const LoginScreen({
+    super.key,
+    this.initialError,
+    this.initialUsername,
+    this.initialProvider = LoginProvider.xlf,
+    this.bindToAccount,
+  });
 
   /// 进入登录页时展示的错误信息（如自动登录失败）。
   final String? initialError;
 
   /// 预填的用户名（自动登录失败后方便直接重试）。
   final String? initialUsername;
+
+  /// 默认选中的数据源。
+  final LoginProvider initialProvider;
+
+  /// 指定档案时，登录成功后直接绑定到该档案，不再弹出档案选择页。
+  ///
+  /// 用于「只登录未来学苑」的档案在账户页补充绑定星立方。
+  final Account? bindToAccount;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -28,6 +52,9 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passwordController = TextEditingController();
   bool _obscure = true;
   bool _submitting = false;
+  late LoginProvider _provider = widget.bindToAccount == null
+      ? widget.initialProvider
+      : LoginProvider.xlf;
 
   @override
   void initState() {
@@ -57,7 +84,7 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Future<void> _submitXlf() async {
     final username = _usernameController.text.trim();
     final password = _passwordController.text;
     if (username.isEmpty || password.isEmpty) {
@@ -70,21 +97,17 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _submitting = true);
     try {
       final result = await XlfClient.instance.login(username, password);
-
-      final account = Account(
-        username: username,
-        password: password,
-        schoolName: result.schoolName,
-        className: result.className,
-        userId: result.userId,
-        schoolId: result.schoolId,
-        classId: result.classId,
-        lastLoginAt: DateTime.now().millisecondsSinceEpoch,
-      );
       if (!mounted) return;
       // 通知系统本次输入已完成，允许密码管理器（如 HyperOS 密码管家）弹出“保存密码”提示。
       TextInput.finishAutofillContext();
-      await enterShell(context, account, result);
+      await _resolve(
+        PendingProfileLogin.xlf(
+          xlfUsername: username,
+          xlfPassword: password,
+          xlfResult: result,
+        ),
+        result,
+      );
     } on XlfAccountLockedException catch (e) {
       if (!mounted) return;
       await showAccountLockedDialog(e.message);
@@ -92,13 +115,128 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(e.toString()),
+          content: Text(e is XlfException ? e.message : e.toString()),
           behavior: SnackBarBehavior.floating,
         ),
       );
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
+  }
+
+  Future<void> _loginIcourse() async {
+    if (_submitting) return;
+    setState(() => _submitting = true);
+    try {
+      final result = await Navigator.of(context).push<IcourseLoginResult>(
+        MaterialPageRoute(
+          builder: (_) => const IcourseWebLoginScreen(),
+          settings: const RouteSettings(name: 'Icourse Login'),
+        ),
+      );
+      if (result == null || !mounted) return;
+      await _resolve(
+        PendingProfileLogin.icourse(
+          icourseToken: result.token,
+          icourseProfile: result.profile,
+        ),
+        null,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('登录未来学苑失败：$e'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  /// 把一次登录结果落到档案上，然后进入主界面。
+  Future<void> _resolve(
+    PendingProfileLogin login,
+    LoginResult? xlfResult,
+  ) async {
+    final target = widget.bindToAccount;
+    if (target != null) {
+      final updated = await bindLoginToProfile(login, target);
+      if (!mounted) return;
+      if (updated == null) {
+        final conflict = AccountStore.instance.consumeBindingConflict();
+        if (conflict != null) {
+          final action = await showAccountConflictDialog(
+            context,
+            existing: conflict,
+            providerLabel: login.provider.label,
+          );
+          if (!mounted) return;
+          if (action == AccountConflictAction.enterExisting) {
+            final rebound = await bindLoginToProfile(login, conflict);
+            if (rebound == null) {
+              throw Exception(
+                AccountStore.instance.consumeLastError() ?? '保存登录信息失败',
+              );
+            }
+            final activated = await activateProfileSessions(rebound);
+            if (!mounted) return;
+            await enterShell(
+              context,
+              activated,
+              LoginResult.fromAccount(activated),
+            );
+            return;
+          }
+          if (action == AccountConflictAction.reloginOther) {
+            await XlfClient.instance.clearSession();
+            _usernameController.clear();
+            _passwordController.clear();
+            return;
+          }
+          return;
+        }
+        throw Exception(AccountStore.instance.consumeLastError() ?? '保存登录信息失败');
+      }
+      final activated = await activateProfileSessions(updated);
+      if (!mounted) return;
+      // 从账户页补充绑定数据源时，返回更新后的档案让调用方原地刷新，
+      // 不重建整个主界面。
+      Navigator.of(context).pop(activated);
+      return;
+    }
+
+    final accounts = await AccountStore.instance.load();
+    if (!mounted) return;
+
+    Account? account;
+    if (accounts.isEmpty) {
+      account = await createProfileFromLogin(login);
+      account = await activateProfileSessions(account);
+    } else {
+      account = await Navigator.of(context).push<Account>(
+        MaterialPageRoute(
+          builder: (_) =>
+              ProfileBindingScreen(login: login, accounts: accounts),
+          settings: const RouteSettings(name: 'Profile Binding'),
+        ),
+      );
+      if (account == null) {
+        // 用户在档案选择页返回：本次登录没有落到任何档案上。
+        // 清掉刚建立的会话，避免主界面上的旧档案沿用另一个账号的会话。
+        await XlfClient.instance.clearSession();
+        IcourseClient.instance.clearSession();
+        return;
+      }
+      if (!mounted) return;
+    }
+    if (!mounted) return;
+    await enterShell(
+      context,
+      account,
+      xlfResult ?? LoginResult.fromAccount(account),
+    );
   }
 
   @override
@@ -109,7 +247,7 @@ class _LoginScreenState extends State<LoginScreen> {
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           AppTopBar(
-            title: '登录',
+            title: widget.bindToAccount == null ? '登录' : '绑定星立方',
             compact: true,
             leading: Navigator.of(context).canPop() ? const BackButton() : null,
           ),
@@ -159,59 +297,68 @@ class _LoginScreenState extends State<LoginScreen> {
                           style: Theme.of(context).textTheme.bodyLarge
                               ?.copyWith(color: scheme.onSurfaceVariant),
                         ),
-                        const SizedBox(height: 32),
-                        TextField(
-                          controller: _usernameController,
-                          autofillHints: const [AutofillHints.username],
-                          textInputAction: TextInputAction.next,
-                          // 桌面端进入登录页后直接聚焦用户名，省去一次点击。
-                          autofocus: context.isDesktopPlatform,
-                          decoration: const InputDecoration(
-                            labelText: '用户名',
-                            hintText: '学生姓名或手机号',
-                            prefixIcon: Icon(Icons.person_outline),
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        TextField(
-                          controller: _passwordController,
-                          obscureText: _obscure,
-                          autofillHints: const [AutofillHints.password],
-                          textInputAction: TextInputAction.done,
-                          onSubmitted: (_) => _submit(),
-                          decoration: InputDecoration(
-                            labelText: '密码',
-                            prefixIcon: const Icon(Icons.lock_outline),
-                            border: const OutlineInputBorder(),
-                            suffixIcon: IconButton(
-                              icon: Icon(
-                                _obscure
-                                    ? Icons.visibility_off
-                                    : Icons.visibility,
-                              ),
-                              onPressed: () =>
-                                  setState(() => _obscure = !_obscure),
+                        const SizedBox(height: 24),
+                        if (widget.bindToAccount != null)
+                          _buildBindingHint(context, scheme)
+                        else
+                          _buildProviderSelector(context, scheme),
+                        const SizedBox(height: 20),
+                        if (_provider == LoginProvider.xlf) ...[
+                          TextField(
+                            controller: _usernameController,
+                            autofillHints: const [AutofillHints.username],
+                            textInputAction: TextInputAction.next,
+                            // 桌面端进入登录页后直接聚焦用户名，省去一次点击。
+                            autofocus: context.isDesktopPlatform,
+                            decoration: const InputDecoration(
+                              labelText: '用户名',
+                              hintText: '学生姓名或手机号',
+                              prefixIcon: Icon(Icons.person_outline),
+                              border: OutlineInputBorder(),
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '登录后可在账户页使用门户或 Moodle 账号绑定未来学苑。',
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: scheme.onSurfaceVariant),
-                        ),
-                        const SizedBox(height: 24),
-                        M3EFilledButton(
-                          onPressed: _submitting ? null : _submit,
-                          size: M3EButtonSize.md,
-                          child: _submitting
-                              ? const M3ECircularProgressIndicator(
-                                  size: 20,
-                                  strokeWidth: 2,
-                                )
-                              : const Text('登录'),
-                        ),
+                          const SizedBox(height: 16),
+                          TextField(
+                            controller: _passwordController,
+                            obscureText: _obscure,
+                            autofillHints: const [AutofillHints.password],
+                            textInputAction: TextInputAction.done,
+                            onSubmitted: (_) => _submitXlf(),
+                            decoration: InputDecoration(
+                              labelText: '密码',
+                              prefixIcon: const Icon(Icons.lock_outline),
+                              border: const OutlineInputBorder(),
+                              suffixIcon: IconButton(
+                                icon: Icon(
+                                  _obscure
+                                      ? Icons.visibility_off
+                                      : Icons.visibility,
+                                ),
+                                onPressed: () =>
+                                    setState(() => _obscure = !_obscure),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            '登录后可以选择绑定到已有档案，或新建档案。',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                          const SizedBox(height: 24),
+                          M3EFilledButton(
+                            onPressed: _submitting ? null : _submitXlf,
+                            size: M3EButtonSize.md,
+                            child: _submitting
+                                ? const M3ECircularProgressIndicator(
+                                    size: 20,
+                                    strokeWidth: 2,
+                                  )
+                                : const Text('登录星立方'),
+                          ),
+                        ] else ...[
+                          _buildIcoursePanel(context, scheme),
+                        ],
                       ],
                     ),
                   ),
@@ -221,6 +368,142 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildProviderSelector(BuildContext context, ColorScheme scheme) {
+    const providers = LoginProvider.values;
+    return M3ESegmentedRow(
+      outerRadius: 20,
+      innerRadius: 4,
+      gap: 2,
+      padding: EdgeInsets.zero,
+      selectedColor: scheme.primaryContainer,
+      selectedRadius: 16,
+      isSelected: (index) => providers[index] == _provider,
+      onTap: (index) {
+        if (_submitting) return;
+        setState(() => _provider = providers[index]);
+      },
+      children: [
+        for (final provider in providers)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  provider == LoginProvider.xlf
+                      ? Icons.school_outlined
+                      : Icons.auto_stories_outlined,
+                  size: 18,
+                  color: provider == _provider
+                      ? scheme.onPrimaryContainer
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  provider.label,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: provider == _provider
+                        ? scheme.onPrimaryContainer
+                        : scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (provider == LoginProvider.icourse) ...[
+                  const SizedBox(width: 4),
+                  const BetaTag(compact: true),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildBindingHint(BuildContext context, ColorScheme scheme) {
+    final account = widget.bindToAccount!;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.link, color: scheme.onSecondaryContainer),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '登录成功后会把星立方账号绑定到档案「${account.displayName}」。',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: scheme.onSecondaryContainer,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildIcoursePanel(BuildContext context, ColorScheme scheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: scheme.tertiaryContainer.withValues(alpha: 0.45),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.auto_stories_outlined,
+                    color: scheme.onTertiaryContainer,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '未来学苑',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      color: scheme.onTertiaryContainer,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '使用门户账号或 Moodle 账号登录未来学苑，查看课程成绩、测验与逐题作答。'
+                '登录后可以选择绑定到已有档案，或新建一个只包含未来学苑的档案。',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onTertiaryContainer,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        const BetaNoticeBanner(message: '未来学苑为 Beta 功能，登录流程、课程成绩与逐题回顾可能调整。'),
+        const SizedBox(height: 20),
+        M3EFilledButton(
+          onPressed: _submitting ? null : _loginIcourse,
+          size: M3EButtonSize.md,
+          child: _submitting
+              ? const M3ECircularProgressIndicator(size: 20, strokeWidth: 2)
+              : const Text('登录未来学苑'),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '应用内登录需要在 Android / iOS 上完成；桌面端可先在手机端绑定。',
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+      ],
     );
   }
 }

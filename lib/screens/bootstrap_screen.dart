@@ -7,6 +7,7 @@ import '../services/account_store.dart';
 import '../services/app_log.dart';
 import '../services/icourse_client.dart';
 import '../services/icourse_telemetry.dart';
+import '../services/profile_login.dart';
 import '../services/telemetry.dart';
 import '../services/xlf_client.dart';
 import '../widgets/session_recovery.dart';
@@ -73,13 +74,69 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
       _goto(const LoginScreen(), 'Login');
       return;
     }
+    if (!defaultAccount.hasXlfAccount) {
+      // 只登录了未来学苑的档案：不需要星立方密码，直接用 token 恢复。
+      if (!defaultAccount.canRestoreIcourse) {
+        _goto(
+          const LoginScreen(
+            initialProvider: LoginProvider.icourse,
+            initialError: '未来学苑登录已过期，请重新登录',
+          ),
+          'Login',
+        );
+        return;
+      }
+      try {
+        final icourse = await _restoreIcourse(defaultAccount);
+        final authFailure =
+            icourse == null && IcourseClient.instance.lastErrorIsAuth;
+        if (authFailure) {
+          await AccountStore.instance.clearIcourseToken(
+            defaultAccount.username,
+          );
+        }
+        if (!mounted) return;
+        final enriched = defaultAccount.copyWith(
+          icourseToken: authFailure ? '' : defaultAccount.icourseToken,
+          icourseUserId: icourse?.userId.toString(),
+          icourseFullName: icourse?.fullName,
+          icourseSiteUrl: icourse?.siteUrl,
+          icourseUserPictureUrl: icourse?.userPictureUrl,
+          icourseConnected: authFailure
+              ? false
+              : (icourse != null || defaultAccount.icourseConnected),
+        );
+        await AccountStore.instance.addOrUpdate(enriched);
+        if (!mounted) return;
+        await enterShell(context, enriched, LoginResult.fromAccount(enriched));
+        if (icourse == null) {
+          appScaffoldMessengerKey.currentState?.showSnackBar(
+            SnackBar(
+              content: Text(
+                IcourseClient.instance.lastError ?? '未来学苑自动登录失败，请重新登录',
+              ),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      } on XlfException catch (e) {
+        if (!mounted) return;
+        _goto(LoginScreen(initialError: e.message), 'Login');
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _connectionError = e.toString();
+        });
+      }
+      return;
+    }
     if (defaultAccount.password.isEmpty) {
       // 安全存储不可用或数据被清理，无法自动登录；明确告知用户而不是
       // 用空密码去请求服务器（那样只会得到误导性的「密码错误」）。
       final storageError = AccountStore.instance.consumeLastError();
       _goto(
         LoginScreen(
-          initialUsername: defaultAccount.username,
+          initialUsername: defaultAccount.xlfLoginUsername,
           initialError: storageError ?? '无法读取已保存的密码，请重新登录',
         ),
         'Login',
@@ -89,7 +146,7 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
     try {
       AppLog.instance.debug('使用保存的账号自动登录');
       final result = await XlfClient.instance.login(
-        defaultAccount.username,
+        defaultAccount.xlfLoginUsername,
         defaultAccount.password,
         source: LoginSource.auto,
       );
@@ -134,7 +191,7 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
       if (!mounted) return;
       _goto(
         LoginScreen(
-          initialUsername: defaultAccount.username,
+          initialUsername: defaultAccount.xlfLoginUsername,
           initialError: e.message,
         ),
         'Login',

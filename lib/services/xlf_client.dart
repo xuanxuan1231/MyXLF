@@ -33,6 +33,18 @@ class LoginResult {
   final String userId;
   final String schoolId;
   final String classId;
+
+  /// 从已保存档案构造登录结果；只登录未来学苑的档案没有星立方信息时
+  /// 各字段为空，页面会回退到档案自身保存的资料。
+  factory LoginResult.fromAccount(Account account) {
+    return LoginResult(
+      schoolName: account.schoolName ?? '',
+      className: account.className ?? '',
+      userId: account.userId ?? '',
+      schoolId: account.schoolId ?? '',
+      classId: account.classId ?? '',
+    );
+  }
 }
 
 /// 校验用户重新输入的密码；返回一次校验结果。

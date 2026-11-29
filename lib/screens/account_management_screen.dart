@@ -73,10 +73,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   /// 点击账号 → 切换到该账号。
   Future<void> _switchTo(Account account) async {
     final scaffold = ScaffoldMessenger.of(context);
-    if (account.password.isEmpty) {
+    if (account.hasXlfAccount && account.password.isEmpty) {
       scaffold.showSnackBar(
         SnackBar(
-          content: Text('无法读取「${account.username}」保存的密码，请重新添加该账号'),
+          content: Text('无法读取「${account.displayName}」保存的密码，请重新添加该账号'),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -103,19 +103,30 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     }
 
     try {
-      final result = await XlfClient.instance.login(
-        account.username,
-        account.password,
-        source: LoginSource.switchAccount,
-      );
-      final fresh = account.copyWith(
-        schoolName: result.schoolName,
-        className: result.className,
-        userId: result.userId,
-        schoolId: result.schoolId,
-        classId: result.classId,
-        lastLoginAt: DateTime.now().millisecondsSinceEpoch,
-      );
+      final LoginResult result;
+      final Account fresh;
+      if (account.hasXlfAccount) {
+        result = await XlfClient.instance.login(
+          account.xlfLoginUsername,
+          account.password,
+          source: LoginSource.switchAccount,
+        );
+        fresh = account.copyWith(
+          schoolName: result.schoolName,
+          className: result.className,
+          userId: result.userId,
+          schoolId: result.schoolId,
+          classId: result.classId,
+          lastLoginAt: DateTime.now().millisecondsSinceEpoch,
+        );
+      } else {
+        // 只登录未来学苑的档案没有星立方会话，先清掉上一个账号的星立方状态。
+        await XlfClient.instance.clearSession();
+        result = LoginResult.fromAccount(account);
+        fresh = account.copyWith(
+          lastLoginAt: DateTime.now().millisecondsSinceEpoch,
+        );
+      }
       // 同一个学生档案同时恢复 icourse 会话；失败时不影响星立方切换。
       var restoredIcourse = false;
       final restoreStartedAt = DateTime.now();
@@ -180,19 +191,29 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         widget.currentUsername != account.username) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('请先切换到「${account.username}」后再管理未来学苑绑定'),
+          content: Text('请先切换到「${account.displayName}」后再管理未来学苑绑定'),
           behavior: SnackBarBehavior.floating,
         ),
       );
       return;
     }
-    final updated = await Navigator.of(context).push<Account>(
+    final result = await Navigator.of(context).push<IcourseLoginResult>(
       MaterialPageRoute(
-        builder: (_) => IcourseWebLoginScreen(account: account),
+        builder: (_) => IcourseWebLoginScreen(
+          account: account,
+          forceLogin: account.hasIcourseAccount,
+        ),
         settings: const RouteSettings(name: 'Icourse Login'),
       ),
     );
+    if (!mounted) return;
+    final updated = result?.account;
     if (updated == null) return;
+    if (updated.username != account.username) {
+      widget.onSwitchAccount(updated, LoginResult.fromAccount(updated));
+      Navigator.of(context).pop();
+      return;
+    }
     widget.onAccountUpdated?.call(updated);
     await _refresh();
   }
@@ -203,7 +224,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     widget.onDefaultChanged?.call(account.username);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已将「${account.username}」设为默认账号'),
+        content: Text('已将「${account.displayName}」设为默认档案'),
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -224,7 +245,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('删除账号'),
-        content: Text('确定删除账号「${account.username}」吗？'),
+        content: Text('确定删除档案「${account.displayName}」吗？'),
         actions: [
           M3ETextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -256,7 +277,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           ? const BoxConstraints(maxWidth: 560)
           : null,
       builder: (ctx) => M3EBottomSheet(
-        title: Text(account.username),
+        title: Text(account.displayName),
         showDragHandle: true,
         child: M3ESegmentedColumn(
           outerRadius: 20,
@@ -373,6 +394,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   Widget _buildItem(Account account) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final schoolLine = [
+      account.schoolName ?? '',
+      account.className ?? '',
+    ].where((s) => s.isNotEmpty).join(' · ');
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
@@ -382,7 +407,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
             backgroundColor: scheme.primaryContainer,
             foregroundColor: scheme.onPrimaryContainer,
             child: Text(
-              account.username.isNotEmpty ? account.username[0] : '?',
+              account.displayName.isNotEmpty ? account.displayName[0] : '?',
             ),
           ),
           const SizedBox(width: 12),
@@ -394,7 +419,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                   children: [
                     Flexible(
                       child: Text(
-                        account.username,
+                        account.displayName,
                         overflow: TextOverflow.ellipsis,
                         style: textTheme.titleSmall,
                       ),
@@ -420,44 +445,34 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     ],
                   ],
                 ),
-                Text(
-                  [
-                    account.schoolName ?? '',
-                    account.className ?? '',
-                  ].where((s) => s.isNotEmpty).join(' · '),
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
+                if (schoolLine.isNotEmpty)
+                  Text(
+                    schoolLine,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
+                const SizedBox(height: 2),
+                _sourceLine(
+                  scheme,
+                  textTheme,
+                  icon: Icons.school_outlined,
+                  label: account.hasXlfAccount
+                      ? '星立方 · ${account.xlfLoginUsername}'
+                      : '星立方 · 未绑定',
+                  active: account.hasXlfAccount,
                 ),
                 const SizedBox(height: 2),
-                Row(
-                  children: [
-                    Icon(
-                      Icons.auto_stories_outlined,
-                      size: 13,
-                      color: account.icourseConnected
-                          ? scheme.tertiary
-                          : scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        account.hasIcourseAccount
-                            ? '未来学苑 · ${account.icourseUsername}'
-                                  '${account.icourseConnected ? '' : '（需重新登录）'}'
-                            : '未来学苑 · 未绑定',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.labelSmall?.copyWith(
-                          color: account.icourseConnected
-                              ? scheme.tertiary
-                              : scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    const BetaTag(compact: true),
-                  ],
+                _sourceLine(
+                  scheme,
+                  textTheme,
+                  icon: Icons.auto_stories_outlined,
+                  label: account.hasIcourseAccount
+                      ? '未来学苑 · ${account.icourseDisplayName}'
+                            '${account.icourseConnected ? '' : '（需重新登录）'}'
+                      : '未来学苑 · 未绑定',
+                  active: account.icourseConnected,
+                  beta: true,
                 ),
               ],
             ),
@@ -468,6 +483,37 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _sourceLine(
+    ColorScheme scheme,
+    TextTheme textTheme, {
+    required IconData icon,
+    required String label,
+    required bool active,
+    bool beta = false,
+  }) {
+    return Row(
+      children: [
+        Icon(
+          icon,
+          size: 13,
+          color: active ? scheme.tertiary : scheme.onSurfaceVariant,
+        ),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: textTheme.labelSmall?.copyWith(
+              color: active ? scheme.tertiary : scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        if (beta) ...[const SizedBox(width: 4), const BetaTag(compact: true)],
+      ],
     );
   }
 }

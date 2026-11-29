@@ -79,6 +79,10 @@ class _TrendScreenState extends State<TrendScreen> {
   void _start() {
     if (_started) return;
     _started = true;
+    if (!widget.account.hasXlfAccount) {
+      _loading = false;
+      return;
+    }
     _load();
   }
 
@@ -383,6 +387,7 @@ class _TrendScreenState extends State<TrendScreen> {
   }
 
   Widget _buildBody() {
+    if (!widget.account.hasXlfAccount) return _buildXlfRequired();
     if (!_started) return const SizedBox.shrink();
     if (_loading && _reports.isEmpty) return _buildLoading();
     if (_error != null) return _buildError(_error!);
@@ -419,6 +424,34 @@ class _TrendScreenState extends State<TrendScreen> {
             const SizedBox(height: 16),
             _buildExamList(),
             if (_loading) ...[const SizedBox(height: 16), _buildProgress()],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildXlfRequired() {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.show_chart_outlined,
+              size: 48,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 12),
+            const Text('趋势分析需要星立方账号'),
+            const SizedBox(height: 4),
+            Text(
+              '当前档案只绑定了未来学苑。在账户页补充星立方账号后，'
+              '即可汇总历次考试的总分与单科趋势。',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
           ],
         ),
       ),

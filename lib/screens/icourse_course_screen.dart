@@ -124,7 +124,7 @@ class _IcourseCourseScreenState extends State<IcourseCourseScreen> {
         return ListView(
           padding: padding,
           children: [
-            const BetaNoticeBanner(message: '未来学苑课程成绩与测验回顾为 Beta 功能，数据展示可能调整。'),
+            const BetaNoticeBanner(message: '未来学苑课程与测验数据为 Beta 功能，展示内容可能调整。'),
             const SizedBox(height: 12),
             _buildSummaryCard(detail),
             const SizedBox(height: 20),

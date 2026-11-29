@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
+import 'xlf_client.dart';
 
 /// 密码存储接口（便于测试替换，也可接入其他安全存储实现）。
 abstract class PasswordVault {
@@ -64,7 +65,7 @@ class AccountStore {
 
   static const String _accountsKey = 'xlf_accounts';
 
-  /// icourse token 按「星立方用户名」隔离，避免与其他账号串用。
+  /// icourse token 按「档案主键」隔离，避免与其他账号串用。
   static String _icourseTokenKey(String username) => 'icourse-token:$username';
 
   final PasswordVault _vault;
@@ -77,6 +78,16 @@ class AccountStore {
   final Map<String, String> _legacyPasswords = {};
 
   String? _lastError;
+
+  /// 最近一次绑定失败时命中的已有档案（账号已属于其他档案）。
+  Account? _lastBindingConflict;
+
+  /// 取出并清除最近一次绑定冲突；无冲突时返回 null。
+  Account? consumeBindingConflict() {
+    final conflict = _lastBindingConflict;
+    _lastBindingConflict = null;
+    return conflict;
+  }
 
   /// 取出并清除最近一次安全存储错误；无错误时返回 null。
   String? consumeLastError() {
@@ -233,6 +244,7 @@ class AccountStore {
           old.icourseUserId != null &&
           saved.icourseUserId != old.icourseUserId;
       var updated = old.copyWith(
+        xlfUsername: saved.xlfUsername,
         password: saved.password.isEmpty ? old.password : saved.password,
         icourseToken: saved.icourseToken.isEmpty
             ? old.icourseToken
@@ -240,7 +252,10 @@ class AccountStore {
         icourseUsername: saved.icourseUsername.isEmpty
             ? old.icourseUsername
             : saved.icourseUsername,
-        icourseConnected: saved.icourseConnected,
+        // 只带星立方信息的更新不应该把已有未来学苑连接状态改掉。
+        icourseConnected: saved.icourseUsername.isEmpty
+            ? old.icourseConnected
+            : saved.icourseConnected,
         clearIcourseProfile: rebind,
         schoolName: saved.schoolName,
         className: saved.className,
@@ -251,10 +266,11 @@ class AccountStore {
         lastLoginAt: saved.lastLoginAt,
       );
       updated = updated.copyWith(
-        icourseUserId: saved.icourseUserId,
-        icourseFullName: saved.icourseFullName,
-        icourseSiteUrl: saved.icourseSiteUrl,
-        icourseUserPictureUrl: saved.icourseUserPictureUrl,
+        icourseUserId: saved.icourseUserId ?? old.icourseUserId,
+        icourseFullName: saved.icourseFullName ?? old.icourseFullName,
+        icourseSiteUrl: saved.icourseSiteUrl ?? old.icourseSiteUrl,
+        icourseUserPictureUrl:
+            saved.icourseUserPictureUrl ?? old.icourseUserPictureUrl,
       );
       _accounts[idx] = updated;
       await _save();
@@ -309,13 +325,24 @@ class AccountStore {
   }
 
   /// 会话过期后用户重新登录成功时，更新安全存储中的密码。
+  ///
+  /// [username] 通常是星立方登录名；档案主键可能不同（例如只登录过
+  /// 未来学苑、之后才绑定星立方的档案），因此找不到时再按星立方登录名
+  /// 反查档案，密码始终写回档案主键对应的安全存储键。
   Future<void> updatePassword(String username, String password) async {
     await load();
-    final idx = _accounts.indexWhere((a) => a.username == username);
+    var idx = _accounts.indexWhere((a) => a.username == username);
+    if (idx < 0) {
+      final target = username.trim();
+      idx = _accounts.indexWhere(
+        (a) => a.hasXlfAccount && a.xlfLoginUsername == target,
+      );
+    }
     if (idx < 0) return;
+    final profileKey = _accounts[idx].username;
     try {
-      await _vault.write(username, password);
-      _legacyPasswords.remove(username);
+      await _vault.write(profileKey, password);
+      _legacyPasswords.remove(profileKey);
     } catch (e) {
       _recordStorageError(e, '保存');
       return;
@@ -327,10 +354,49 @@ class AccountStore {
     await _save();
   }
 
+  /// 查找已占用某个星立方登录名的其他档案。
+  Account? _xlfConflict(String loginName, {String? excluding}) {
+    final target = loginName.trim().toLowerCase();
+    if (target.isEmpty) return null;
+    for (final account in _accounts) {
+      if (account.username == excluding) continue;
+      if (account.hasXlfAccount &&
+          account.xlfLoginUsername.trim().toLowerCase() == target) {
+        return account;
+      }
+    }
+    return null;
+  }
+
+  /// 查找已占用某个未来学苑身份的其他档案。
+  ///
+  /// 优先使用稳定的 userId；旧数据没有 userId 时回退到登录名。
+  Account? _icourseConflict({
+    String? userId,
+    String? loginName,
+    String? excluding,
+  }) {
+    final id = userId?.trim() ?? '';
+    final name = loginName?.trim().toLowerCase() ?? '';
+    if (id.isEmpty && name.isEmpty) return null;
+    for (final account in _accounts) {
+      if (account.username == excluding) continue;
+      if (id.isNotEmpty && (account.icourseUserId?.trim() ?? '') == id) {
+        return account;
+      }
+      if (name.isNotEmpty &&
+          account.icourseUsername.trim().toLowerCase() == name) {
+        return account;
+      }
+    }
+    return null;
+  }
+
   /// 绑定 icourse：保存 Web Service token 和站点资料。
   ///
   /// token 直接写入安全存储，后续启动无需再次输入门户密码。
-  /// 返回更新后的账号；找不到该星立方账号时返回 null。
+  /// 返回更新后的账号；找不到该档案或该 icourse 账号已属于其他档案时
+  /// 返回 null，后者可通过 [consumeBindingConflict] 取出冲突档案。
   Future<Account?> bindIcourseToken(
     String username, {
     required String token,
@@ -341,8 +407,18 @@ class AccountStore {
     String? icourseUserPictureUrl,
   }) async {
     await load();
+    _lastBindingConflict = null;
     final idx = _accounts.indexWhere((a) => a.username == username);
     if (idx < 0) return null;
+    final conflict = _icourseConflict(
+      userId: icourseUserId,
+      loginName: icourseUsername,
+      excluding: username,
+    );
+    if (conflict != null) {
+      _lastBindingConflict = conflict;
+      return null;
+    }
     try {
       await _vault.write(_icourseTokenKey(username), token);
     } catch (e) {
@@ -358,6 +434,82 @@ class AccountStore {
       icourseUserPictureUrl: icourseUserPictureUrl,
       icourseConnected: true,
     );
+    _accounts[idx] = updated;
+    await _save();
+    return updated;
+  }
+
+  /// 按星立方登录名查找档案（忽略首尾空白）。
+  Future<Account?> findByXlfUsername(String xlfUsername) async {
+    await load();
+    final target = xlfUsername.trim();
+    if (target.isEmpty) return null;
+    for (final account in _accounts) {
+      if (account.hasXlfAccount && account.xlfLoginUsername.trim() == target) {
+        return account;
+      }
+    }
+    return null;
+  }
+
+  /// 把星立方登录信息绑定到已有档案。
+  ///
+  /// 密码写入系统安全存储，键名使用档案标识 [profileUsername] 而不是
+  /// 星立方用户名，保证未来学苑-only 档案绑定星立方后仍可稳定读取。
+  /// 如果该星立方账号已属于其他档案则返回 null，并记录冲突档案。
+  Future<Account?> bindXlfToProfile(
+    String profileUsername, {
+    required String xlfUsername,
+    required String password,
+    required LoginResult result,
+  }) async {
+    await load();
+    _lastBindingConflict = null;
+    final idx = _accounts.indexWhere((a) => a.username == profileUsername);
+    if (idx < 0) return null;
+    final conflict = _xlfConflict(xlfUsername, excluding: profileUsername);
+    if (conflict != null) {
+      _lastBindingConflict = conflict;
+      return null;
+    }
+    try {
+      await _vault.write(profileUsername, password);
+      _legacyPasswords.remove(profileUsername);
+    } catch (e) {
+      _recordStorageError(e, '保存');
+      return null;
+    }
+    final updated = _accounts[idx].copyWith(
+      xlfUsername: xlfUsername,
+      password: password,
+      schoolName: result.schoolName,
+      className: result.className,
+      userId: result.userId,
+      schoolId: result.schoolId,
+      classId: result.classId,
+      lastLoginAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    _accounts[idx] = updated;
+    await _save();
+    return updated;
+  }
+
+  /// 解绑档案的星立方账号。
+  ///
+  /// 每个档案至少保留一个数据源：如果该档案没有未来学苑账号则返回 null。
+  Future<Account?> unbindXlf(String profileUsername) async {
+    await load();
+    final idx = _accounts.indexWhere((a) => a.username == profileUsername);
+    if (idx < 0) return null;
+    if (!_accounts[idx].hasIcourseAccount) return null;
+    try {
+      await _vault.delete(profileUsername);
+      _legacyPasswords.remove(profileUsername);
+    } catch (e) {
+      _recordStorageError(e, '删除');
+      return null;
+    }
+    final updated = _accounts[idx].copyWith(clearXlf: true);
     _accounts[idx] = updated;
     await _save();
     return updated;
@@ -387,11 +539,12 @@ class AccountStore {
 
   /// 解绑某账号的 icourse：删除安全存储中的 token 并清空绑定信息。
   ///
-  /// 返回更新后的账号；找不到该账号时返回 null。
+  /// 每个档案至少保留一个数据源：如果该档案没有星立方账号则返回 null。
   Future<Account?> clearIcourse(String username) async {
     await load();
     final idx = _accounts.indexWhere((a) => a.username == username);
     if (idx < 0) return null;
+    if (!_accounts[idx].hasXlfAccount) return null;
     try {
       await _vault.delete(_icourseTokenKey(username));
     } catch (e) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -8,12 +9,31 @@ import 'package:m3e_core/m3e_core.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../config.dart';
+import '../models/icourse_models.dart';
 import '../models/models.dart';
 import '../services/account_store.dart';
 import '../services/app_log.dart';
 import '../services/icourse_client.dart';
 import '../services/icourse_telemetry.dart';
+import '../services/profile_login.dart';
+import '../widgets/account_conflict_dialog.dart';
 import '../widgets/beta_notice.dart';
+
+/// 未来学苑 WebView 登录结果。
+///
+/// [account] 只在从已有档案进入登录页并完成绑定时有值；初始化阶段单独
+/// 登录未来学苑时，由上层使用 [token] 与 [profile] 选择档案后再保存。
+class IcourseLoginResult {
+  const IcourseLoginResult({
+    required this.token,
+    required this.profile,
+    this.account,
+  });
+
+  final String token;
+  final IcourseProfile profile;
+  final Account? account;
+}
 
 /// 通过 WebView 登录 icourse。
 ///
@@ -23,9 +43,20 @@ import '../widgets/beta_notice.dart';
 /// - 登录成功后 Moodle 会重定向到 `myxlf://token=...`，应用在这里拦截并
 ///   保存 token，后续启动直接复用，不需要再保存门户密码。
 class IcourseWebLoginScreen extends StatefulWidget {
-  const IcourseWebLoginScreen({super.key, required this.account});
+  const IcourseWebLoginScreen({
+    super.key,
+    this.account,
+    this.forceLogin = false,
+  });
 
-  final Account account;
+  /// 绑定目标档案；为 null 时只完成登录，由调用方决定绑定或新建档案。
+  final Account? account;
+
+  /// 是否强制重新登录。
+  ///
+  /// 为 true 时会清除 WebView 中已保存的登录 Cookie，并直接打开登录页，
+  /// 避免「重新登录」被 Moodle 的旧会话直接放行、看起来没有作用。
+  final bool forceLogin;
 
   @override
   State<IcourseWebLoginScreen> createState() => _IcourseWebLoginScreenState();
@@ -78,6 +109,10 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
       return;
     }
     IcourseTelemetry.loginStarted();
+    unawaited(_initializeWebView());
+  }
+
+  Future<void> _initializeWebView() async {
     final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(const Color(0xFFFFFFFF))
@@ -137,7 +172,40 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
         ),
       );
     _controller = controller;
-    controller.loadRequest(Uri.parse(_launchUrl));
+    if (widget.forceLogin) {
+      await _clearWebCookies();
+      if (!mounted) return;
+      controller.loadRequest(Uri.parse(_loginFallbackUrl));
+    } else {
+      controller.loadRequest(Uri.parse(_launchUrl));
+    }
+  }
+
+  Future<void> _clearWebCookies() async {
+    try {
+      await WebViewCookieManager().clearCookies();
+    } catch (_) {
+      // 某些平台不支持清理 Cookie；此时仍然继续打开登录页。
+    }
+  }
+
+  /// 清除当前登录会话与 WebView Cookie，让用户重新输入其他账号。
+  Future<void> _restartLogin() async {
+    IcourseClient.instance.clearSession();
+    await _clearWebCookies();
+    if (!mounted) return;
+    _startedAt = DateTime.now();
+    IcourseTelemetry.loginStarted();
+    setState(() {
+      _error = null;
+      _loading = true;
+      _progress = 0;
+      _handledToken = false;
+      _handledFallback = false;
+      _autoLaunchScheduled = false;
+      _completing = false;
+    });
+    _controller?.loadRequest(Uri.parse(_loginFallbackUrl));
   }
 
   bool _maybeHandleToken(String url) {
@@ -232,28 +300,87 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
     });
     try {
       final profile = await IcourseClient.instance.adoptToken(token);
-      final updated = await AccountStore.instance.bindIcourseToken(
-        widget.account.username,
-        token: token,
-        icourseUsername: profile.username,
-        icourseUserId: profile.userId.toString(),
-        icourseFullName: profile.fullName,
-        icourseSiteUrl: profile.siteUrl,
-        icourseUserPictureUrl: profile.userPictureUrl,
-      );
-      if (!mounted) return;
-      if (updated == null) {
-        IcourseClient.instance.clearSession();
-        IcourseTelemetry.loginFailed(
-          durationMs: DateTime.now().difference(_startedAt).inMilliseconds,
-          reason: 'storage',
-          errorType: 'AccountStore',
+      Account? updated;
+      final target = widget.account;
+      if (target != null) {
+        updated = await AccountStore.instance.bindIcourseToken(
+          target.username,
+          token: token,
+          icourseUsername: profile.username,
+          icourseUserId: profile.userId.toString(),
+          icourseFullName: profile.fullName,
+          icourseSiteUrl: profile.siteUrl,
+          icourseUserPictureUrl: profile.userPictureUrl,
         );
-        setState(() {
-          _completing = false;
-          _error = AccountStore.instance.consumeLastError() ?? '找不到该星立方账号，请重试';
-        });
-        return;
+        if (!mounted) return;
+        if (updated == null) {
+          final conflict = AccountStore.instance.consumeBindingConflict();
+          if (conflict != null) {
+            setState(() => _completing = false);
+            final action = await showAccountConflictDialog(
+              context,
+              existing: conflict,
+              providerLabel: '未来学苑',
+            );
+            if (!mounted) return;
+            if (action == AccountConflictAction.enterExisting) {
+              setState(() => _completing = true);
+              final rebound = await AccountStore.instance.bindIcourseToken(
+                conflict.username,
+                token: token,
+                icourseUsername: profile.username,
+                icourseUserId: profile.userId.toString(),
+                icourseFullName: profile.fullName,
+                icourseSiteUrl: profile.siteUrl,
+                icourseUserPictureUrl: profile.userPictureUrl,
+              );
+              if (!mounted) return;
+              if (rebound == null) {
+                IcourseClient.instance.clearSession();
+                setState(() {
+                  _completing = false;
+                  _error =
+                      AccountStore.instance.consumeLastError() ??
+                      '进入档案失败，请稍后重试';
+                });
+                return;
+              }
+              final activated = await activateProfileSessions(rebound);
+              if (!mounted) return;
+              AppLog.instance.info(
+                '未来学苑账号已属于其他档案，进入原档案',
+                attributes: {'user_id': profile.userId},
+              );
+              Navigator.of(context).pop(
+                IcourseLoginResult(
+                  token: token,
+                  profile: profile,
+                  account: activated,
+                ),
+              );
+              return;
+            }
+            if (action == AccountConflictAction.reloginOther) {
+              await _restartLogin();
+              return;
+            }
+            // 用户关闭对话框：留在当前登录页，可点刷新后重试。
+            IcourseClient.instance.clearSession();
+            setState(() => _completing = false);
+            return;
+          }
+          IcourseClient.instance.clearSession();
+          IcourseTelemetry.loginFailed(
+            durationMs: DateTime.now().difference(_startedAt).inMilliseconds,
+            reason: 'storage',
+            errorType: 'AccountStore',
+          );
+          setState(() {
+            _completing = false;
+            _error = AccountStore.instance.consumeLastError() ?? '找不到该档案，请重试';
+          });
+          return;
+        }
       }
       AppLog.instance.info(
         '未来学苑 WebView 登录成功',
@@ -262,7 +389,10 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
       IcourseTelemetry.loginSucceeded(
         durationMs: DateTime.now().difference(_startedAt).inMilliseconds,
       );
-      Navigator.of(context).pop(updated);
+      if (!mounted) return;
+      Navigator.of(context).pop(
+        IcourseLoginResult(token: token, profile: profile, account: updated),
+      );
     } on IcourseException catch (e) {
       IcourseClient.instance.clearSession();
       IcourseTelemetry.loginFailed(
@@ -304,7 +434,9 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
       _autoLaunchScheduled = false;
       _completing = false;
     });
-    controller.loadRequest(Uri.parse(_launchUrl));
+    controller.loadRequest(
+      Uri.parse(widget.forceLogin ? _loginFallbackUrl : _launchUrl),
+    );
   }
 
   @override
