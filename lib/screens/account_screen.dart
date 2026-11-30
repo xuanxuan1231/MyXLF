@@ -410,13 +410,11 @@ class AccountScreen extends StatelessWidget {
             ),
     );
 
-    // 一个学生档案同时展示星立方与未来学苑两套账号。
-    // 两项放在同一组里，避免两张大卡片之间出现生硬的分隔。
-    final sourceSection = M3ESegmentedList(
-      itemCount: 2,
-      outerRadius: 20,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-      itemBuilder: (_, index) => index == 0 ? xlfCard : icourseCard,
+    // 一个学生档案同时展示星立方与未来学苑两套账号，
+    // 两者各自独立成卡片，避免绑定状态互相混淆。
+    final sourceSection = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [xlfCard, const SizedBox(height: 8), icourseCard],
     );
 
     final accountSection = Column(
@@ -614,67 +612,72 @@ class AccountScreen extends StatelessWidget {
     bool beta = false,
   }) {
     final textTheme = Theme.of(context).textTheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            avatar,
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.titleMedium,
-                  ),
-                  if (subtitle.isNotEmpty) ...[
-                    const SizedBox(height: 2),
+    return M3ESegmentedList(
+      itemCount: 1,
+      outerRadius: 20,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      itemBuilder: (_, __) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              avatar,
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                     Text(
-                      subtitle,
+                      name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                      style: textTheme.titleMedium,
                     ),
+                    if (subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  status,
+                  if (beta) ...[
+                    const SizedBox(height: 2),
+                    const BetaTag(compact: true),
                   ],
                 ],
               ),
-            ),
-            const SizedBox(width: 8),
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                status,
-                if (beta) ...[
-                  const SizedBox(height: 2),
-                  const BetaTag(compact: true),
-                ],
-              ],
+            ],
+          ),
+          if (details.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 14,
+              runSpacing: 3,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: details,
             ),
           ],
-        ),
-        if (details.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 14,
-            runSpacing: 3,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: details,
-          ),
+          if (action != null) ...[
+            const SizedBox(height: 4),
+            // 操作按钮统一靠右，与右上角的状态标签对齐。
+            Align(alignment: Alignment.centerRight, child: action),
+          ],
         ],
-        if (action != null) ...[
-          const SizedBox(height: 4),
-          // 操作按钮统一靠右，与右上角的状态标签对齐。
-          Align(alignment: Alignment.centerRight, child: action),
-        ],
-      ],
+      ),
     );
   }
 
