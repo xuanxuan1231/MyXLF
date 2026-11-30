@@ -18,9 +18,14 @@ class HomeFilters {
 }
 
 /// 一个已保存的登录账号（用于多账户管理）。
+///
+/// 从 v2 起，[username] 是档案在本机的稳定标识；星立方登录名单独保存在
+/// [xlfUsername]。这样可以支持「只登录未来学苑」的档案，之后再绑定星立方，
+/// 而不需要修改档案主键。
 class Account {
   Account({
     required this.username,
+    this.xlfUsername,
     this.password = '',
     this.schoolName,
     this.className,
@@ -29,10 +34,27 @@ class Account {
     this.classId,
     this.isDefault = false,
     this.lastLoginAt,
+    this.icourseUsername = '',
+    this.icourseToken = '',
+    this.icourseUserId,
+    this.icourseFullName,
+    this.icourseSiteUrl,
+    this.icourseUserPictureUrl,
+    this.icourseConnected = false,
   });
 
-  /// 登录名（学生姓名或手机号）。
+  /// 档案标识。
+  ///
+  /// 旧版账号直接使用星立方登录名；新版只登录未来学苑的档案使用
+  /// `icourse-<userId>` 这类稳定键。界面展示请使用 [displayName]，
+  /// 不要直接显示这个值。
   final String username;
+
+  /// 星立方登录名（学生姓名或手机号）。
+  ///
+  /// 为 null 表示旧版账号，此时回退到 [username]；为空字符串表示
+  /// 该档案尚未绑定星立方。
+  final String? xlfUsername;
 
   /// 登录密码（仅保存在内存中）。
   ///
@@ -61,8 +83,94 @@ class Account {
   /// 最近一次登录时间（毫秒时间戳）。
   int? lastLoginAt;
 
+  /// icourse 登录名。
+  ///
+  /// 一个学生档案可以同时持有星立方与 icourse 两套账号；icourse 可选，
+  /// 未绑定时为空字符串。
+  final String icourseUsername;
+
+  /// icourse Web Service token（仅保存在内存中）。
+  ///
+  /// 由 `AccountStore` 写入系统安全存储，键名为
+  /// `icourse-token:<档案主键>`，不会通过 [toJson] 持久化。
+  ///
+  /// 与密码不同，token 可以直接复用；只要服务端没有撤销，应用启动后
+  /// 无需再次登录，这也是 Moodle App 的做法。
+  final String icourseToken;
+
+  /// icourse 用户 ID。
+  final String? icourseUserId;
+
+  /// icourse 显示的姓名。
+  final String? icourseFullName;
+
+  /// icourse 站点地址。
+  final String? icourseSiteUrl;
+
+  /// icourse 头像地址。
+  final String? icourseUserPictureUrl;
+
+  /// 最近一次 icourse 登录是否成功。
+  bool icourseConnected;
+
+  /// 是否已绑定星立方账号。
+  ///
+  /// 旧版账号没有 [xlfUsername] 字段，此时 [username] 就是星立方登录名。
+  bool get hasXlfAccount {
+    final value = xlfUsername;
+    if (value == null) return username.trim().isNotEmpty;
+    return value.trim().isNotEmpty;
+  }
+
+  /// 实际用于登录星立方的用户名；未绑定时为空字符串。
+  String get xlfLoginUsername => (xlfUsername ?? username).trim();
+
+  /// 星立方侧的展示名；未绑定时为空字符串。
+  String get xlfDisplayName => hasXlfAccount ? xlfLoginUsername : '';
+
+  /// 是否已绑定 icourse 账号。
+  bool get hasIcourseAccount => icourseUsername.trim().isNotEmpty;
+
+  /// 是否可以直接用已保存的 token 恢复 icourse 会话。
+  bool get canRestoreIcourse => icourseToken.trim().isNotEmpty;
+
+  /// 未来学苑侧的展示名。
+  ///
+  /// Moodle 的 `username` 经常是一串数字（如 `23234`），直接展示没有意义；
+  /// 优先使用姓名，其次使用非纯数字的用户名，最后回退为通用名称。
+  String get icourseDisplayName {
+    if (!hasIcourseAccount) return '';
+    final fullName = icourseFullName?.trim() ?? '';
+    if (fullName.isNotEmpty) return fullName;
+    final username = icourseUsername.trim();
+    if (username.isNotEmpty && !_looksLikeNumericId(username)) return username;
+    return '未来学苑账号';
+  }
+
+  /// 账户页 / 账号列表使用的主展示名。
+  ///
+  /// 星立方姓名优先；没有绑定星立方时回退到未来学苑姓名，避免只登录
+  /// 未来学苑时出现空白标题。
+  String get displayName {
+    final xlf = xlfDisplayName;
+    if (xlf.isNotEmpty) return xlf;
+    final icourse = icourseDisplayName;
+    if (icourse.isNotEmpty) return icourse;
+    return '未命名档案';
+  }
+
+  /// 两个数据源的绑定摘要，用于账号列表的副标题。
+  String get sourceSummary {
+    final parts = <String>[
+      if (hasXlfAccount) '星立方 · $xlfLoginUsername',
+      if (hasIcourseAccount) '未来学苑 · $icourseDisplayName',
+    ];
+    return parts.isEmpty ? '尚未绑定数据源' : parts.join('  /  ');
+  }
+
   Account copyWith({
     String? username,
+    String? xlfUsername,
     String? password,
     String? schoolName,
     String? className,
@@ -71,23 +179,54 @@ class Account {
     String? classId,
     bool? isDefault,
     int? lastLoginAt,
+    String? icourseUsername,
+    String? icourseToken,
+    String? icourseUserId,
+    String? icourseFullName,
+    String? icourseSiteUrl,
+    String? icourseUserPictureUrl,
+    bool? icourseConnected,
+    bool clearIcourse = false,
+    bool clearIcourseProfile = false,
+    bool clearXlf = false,
   }) {
     return Account(
       username: username ?? this.username,
-      password: password ?? this.password,
-      schoolName: schoolName ?? this.schoolName,
-      className: className ?? this.className,
-      userId: userId ?? this.userId,
-      schoolId: schoolId ?? this.schoolId,
-      classId: classId ?? this.classId,
+      xlfUsername: clearXlf ? '' : (xlfUsername ?? this.xlfUsername),
+      password: clearXlf ? '' : (password ?? this.password),
+      schoolName: clearXlf ? null : (schoolName ?? this.schoolName),
+      className: clearXlf ? null : (className ?? this.className),
+      userId: clearXlf ? null : (userId ?? this.userId),
+      schoolId: clearXlf ? null : (schoolId ?? this.schoolId),
+      classId: clearXlf ? null : (classId ?? this.classId),
       isDefault: isDefault ?? this.isDefault,
       lastLoginAt: lastLoginAt ?? this.lastLoginAt,
+      icourseUsername: clearIcourse
+          ? ''
+          : (icourseUsername ?? this.icourseUsername),
+      icourseToken: clearIcourse ? '' : (icourseToken ?? this.icourseToken),
+      icourseUserId: clearIcourse || clearIcourseProfile
+          ? null
+          : (icourseUserId ?? this.icourseUserId),
+      icourseFullName: clearIcourse || clearIcourseProfile
+          ? null
+          : (icourseFullName ?? this.icourseFullName),
+      icourseSiteUrl: clearIcourse || clearIcourseProfile
+          ? null
+          : (icourseSiteUrl ?? this.icourseSiteUrl),
+      icourseUserPictureUrl: clearIcourse || clearIcourseProfile
+          ? null
+          : (icourseUserPictureUrl ?? this.icourseUserPictureUrl),
+      icourseConnected: clearIcourse
+          ? false
+          : (icourseConnected ?? this.icourseConnected),
     );
   }
 
-  /// 序列化账号资料（不含密码，密码单独存入系统安全存储）。
+  /// 序列化账号资料（不含密码 / token，敏感信息单独存入系统安全存储）。
   Map<String, dynamic> toJson() => {
     'username': username,
+    'xlfUsername': xlfUsername,
     'schoolName': schoolName,
     'className': className,
     'userId': userId,
@@ -95,10 +234,20 @@ class Account {
     'classId': classId,
     'isDefault': isDefault,
     'lastLoginAt': lastLoginAt,
+    'icourseUsername': icourseUsername,
+    'icourseUserId': icourseUserId,
+    'icourseFullName': icourseFullName,
+    'icourseSiteUrl': icourseSiteUrl,
+    'icourseUserPictureUrl': icourseUserPictureUrl,
+    'icourseConnected': icourseConnected,
   };
 
   factory Account.fromJson(Map<String, dynamic> json) => Account(
     username: json['username'] as String? ?? '',
+    // 旧版账号没有该字段；保留 null 以便回退到 username。
+    xlfUsername: json.containsKey('xlfUsername')
+        ? json['xlfUsername'] as String?
+        : null,
     // 兼容旧版明文密码字段：AccountStore 读取后会迁移到安全存储，
     // 并重写账号 JSON 删除该字段。
     password: json['password'] as String? ?? '',
@@ -109,7 +258,19 @@ class Account {
     classId: json['classId'] as String?,
     isDefault: json['isDefault'] as bool? ?? false,
     lastLoginAt: json['lastLoginAt'] as int?,
+    icourseUsername: json['icourseUsername'] as String? ?? '',
+    icourseUserId: json['icourseUserId'] as String?,
+    icourseFullName: json['icourseFullName'] as String?,
+    icourseSiteUrl: json['icourseSiteUrl'] as String?,
+    icourseUserPictureUrl: json['icourseUserPictureUrl'] as String?,
+    icourseConnected: json['icourseConnected'] as bool? ?? false,
   );
+}
+
+/// 判断 Moodle 用户名是否只是内部数字 ID。
+bool _looksLikeNumericId(String value) {
+  final text = value.trim();
+  return text.isNotEmpty && RegExp(r'^\d{3,}$').hasMatch(text);
 }
 
 /// 首页考试列表中的一项考试。

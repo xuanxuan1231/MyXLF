@@ -22,11 +22,15 @@ Future<void> enterShell(
   LoginResult result,
 ) async {
   final fresh = account.copyWith(
-    schoolName: result.schoolName,
-    className: result.className,
-    userId: result.userId,
-    schoolId: result.schoolId,
-    classId: result.classId,
+    schoolName: result.schoolName.isNotEmpty
+        ? result.schoolName
+        : account.schoolName,
+    className: result.className.isNotEmpty
+        ? result.className
+        : account.className,
+    userId: result.userId.isNotEmpty ? result.userId : account.userId,
+    schoolId: result.schoolId.isNotEmpty ? result.schoolId : account.schoolId,
+    classId: result.classId.isNotEmpty ? result.classId : account.classId,
     lastLoginAt: DateTime.now().millisecondsSinceEpoch,
   );
   // 登录 / 恢复会话前清空上一账号的原始响应，避免跨账号查看或导出。
@@ -80,6 +84,7 @@ class _MainShellState extends State<MainShell> {
   static const List<String> _tabScreens = ['Home', 'Trend', 'Account'];
 
   int _index = 0;
+  int _icourseRevision = 0;
   late Account _account = widget.account;
   late LoginResult _loginResult = widget.loginResult;
 
@@ -108,6 +113,17 @@ class _MainShellState extends State<MainShell> {
     });
   }
 
+  /// 账户页绑定 / 解绑数据源后同步当前账号，让首页立即重新加载。
+  void _updateAccount(Account account) {
+    setState(() {
+      _account = account;
+      // 绑定或解绑后星立方资料可能变化，登录结果也要同步，避免首页标题、
+      // 学校信息继续使用旧数据。
+      _loginResult = LoginResult.fromAccount(account);
+      _icourseRevision++;
+    });
+  }
+
   /// 切换 Tab 并上报页面浏览。
   void _selectTab(int index) {
     if (index == _index) return;
@@ -129,13 +145,23 @@ class _MainShellState extends State<MainShell> {
         index: _index,
         children: [
           HomeScreen(
-            key: ValueKey('home_${_account.username}'),
+            key: ValueKey(
+              'home_${_account.username}_${_account.icourseUsername}_'
+              '${_account.icourseConnected}_$_icourseRevision',
+            ),
             account: _account,
             loginResult: _loginResult,
+            onAccountUpdated: _updateAccount,
+            onSwitchAccount: _switchAccount,
           ),
           // 趋势页只在首次选中时请求数据，避免启动时额外加载十几份报告。
+          // 账号绑定状态变化时重建，避免未来学苑-only 档案补充星立方后
+          // 仍停留在「需要星立方」的空状态。
           TrendScreen(
-            key: ValueKey('trend_${_account.username}'),
+            key: ValueKey(
+              'trend_${_account.username}_${_account.hasXlfAccount}_'
+              '$_icourseRevision',
+            ),
             account: _account,
             active: _index == 1,
           ),
@@ -144,6 +170,7 @@ class _MainShellState extends State<MainShell> {
             loginResult: _loginResult,
             onSwitchAccount: _switchAccount,
             onDefaultChanged: _changeDefault,
+            onAccountUpdated: _updateAccount,
           ),
         ],
       ),
