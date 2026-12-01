@@ -1,9 +1,6 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:math';
 
-import 'package:flutter/foundation.dart'
-    show defaultTargetPlatform, kIsWeb, TargetPlatform;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -14,6 +11,8 @@ import '../models/models.dart';
 import '../services/account_store.dart';
 import '../services/app_log.dart';
 import '../services/icourse_client.dart';
+import '../services/icourse_desktop_login.dart';
+import '../services/icourse_launch.dart';
 import '../services/icourse_telemetry.dart';
 import '../services/profile_login.dart';
 import '../services/webview_settings.dart';
@@ -36,13 +35,16 @@ class IcourseLoginResult {
   final Account? account;
 }
 
-/// 通过 WebView 登录 icourse。
+/// 登录 icourse。
 ///
-/// 直接打开 Moodle 的 `admin/tool/mobile/launch.php`：
+/// 移动端与 macOS 直接打开 Moodle 的 `admin/tool/mobile/launch.php`：
 /// - 未登录时会跳到 icourse 登录页，可任选门户登录（账号 / 手机号等）
 ///   或 Moodle 本地账号；
 /// - 登录成功后 Moodle 会重定向到 `myxlf://token=...`，应用在这里拦截并
 ///   保存 token，后续启动直接复用，不需要再保存门户密码。
+///
+/// Windows / Linux 没有官方的内嵌 WebView 实现，改为打开独立的系统
+/// WebView 窗口（WebView2 / WebKitGTK），拦截逻辑与移动端一致。
 class IcourseWebLoginScreen extends StatefulWidget {
   const IcourseWebLoginScreen({
     super.key,
@@ -65,28 +67,30 @@ class IcourseWebLoginScreen extends StatefulWidget {
 
 class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
   WebViewController? _controller;
+  IcourseDesktopLoginSession? _desktopSession;
   double _progress = 0;
   bool _loading = true;
   bool _completing = false;
   bool _handledToken = false;
   bool _handledFallback = false;
   bool _autoLaunchScheduled = false;
+  bool _desktopWindowOpen = false;
+  bool _desktopStarting = false;
   String? _error;
   late DateTime _startedAt;
 
-  bool get _supported {
-    if (kIsWeb) return false;
-    return defaultTargetPlatform == TargetPlatform.android ||
-        defaultTargetPlatform == TargetPlatform.iOS ||
-        defaultTargetPlatform == TargetPlatform.macOS;
-  }
+  /// Windows / Linux 没有内嵌 WebView，使用独立的系统登录窗口。
+  bool get _useDesktopWindow => icourseDesktopLoginSupported;
+
+  /// Web 构建暂不支持应用内登录；其余平台由内嵌 WebView 或桌面窗口处理。
+  bool get _supported => !kIsWeb;
 
   String get _launchUrl {
     return Uri.parse(kIcourseLaunchUrl)
         .replace(
           queryParameters: {
             'service': kIcourseService,
-            'passport': _randomPassport(),
+            'passport': randomIcoursePassport(),
             'urlscheme': kIcourseUrlScheme,
           },
         )
@@ -109,8 +113,97 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
       _loading = false;
       return;
     }
+    if (_useDesktopWindow) {
+      IcourseTelemetry.loginStarted();
+      unawaited(_startDesktopLogin());
+      return;
+    }
     IcourseTelemetry.loginStarted();
     unawaited(_initializeWebView());
+  }
+
+  /// 打开 Windows / Linux 的系统登录窗口。
+  ///
+  /// [clearCookies] 为 true 时先清空登录窗口的 Cookie，用于「重新登录」。
+  Future<void> _startDesktopLogin({bool clearCookies = false}) async {
+    if (_desktopStarting) return;
+    _desktopStarting = true;
+    if (mounted) {
+      setState(() {
+        _error = null;
+        _loading = true;
+      });
+    }
+    var windowClosed = false;
+    try {
+      final session = await openIcourseDesktopLogin(
+        launchUrl: _launchUrl,
+        loginFallbackUrl: _loginFallbackUrl,
+        forceLogin: widget.forceLogin || clearCookies,
+        onToken: (token) {
+          if (!mounted) return;
+          unawaited(_complete(token));
+        },
+        onError: (message) {
+          if (!mounted) return;
+          setState(() {
+            _error = message;
+            _loading = false;
+          });
+        },
+        onClosed: () {
+          windowClosed = true;
+          if (!mounted) return;
+          setState(() {
+            _loading = false;
+            _desktopWindowOpen = false;
+          });
+        },
+      );
+      if (!mounted || _completing) {
+        await session?.close();
+        return;
+      }
+      _desktopSession = session;
+      setState(() {
+        _loading = false;
+        _desktopWindowOpen = session != null && !windowClosed;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '无法打开未来学苑登录窗口：$e';
+        _loading = false;
+        _desktopWindowOpen = false;
+      });
+    } finally {
+      _desktopStarting = false;
+    }
+  }
+
+  Future<void> _restartDesktopLogin() async {
+    final session = _desktopSession;
+    _desktopSession = null;
+    await session?.close();
+    if (!mounted) return;
+    _startedAt = DateTime.now();
+    IcourseTelemetry.loginStarted();
+    setState(() {
+      _error = null;
+      _loading = true;
+      _desktopWindowOpen = false;
+      _handledToken = false;
+      _completing = false;
+    });
+    await _startDesktopLogin(clearCookies: true);
+  }
+
+  @override
+  void dispose() {
+    final session = _desktopSession;
+    _desktopSession = null;
+    if (session != null) unawaited(session.close());
+    super.dispose();
   }
 
   Future<void> _initializeWebView() async {
@@ -197,6 +290,10 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
     IcourseClient.instance.clearSession();
     await _clearWebCookies();
     if (!mounted) return;
+    if (_useDesktopWindow) {
+      await _restartDesktopLogin();
+      return;
+    }
     _startedAt = DateTime.now();
     IcourseTelemetry.loginStarted();
     setState(() {
@@ -214,7 +311,7 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
   bool _maybeHandleToken(String url) {
     if (_handledToken || _completing) return false;
     if (!url.contains('://token=')) return false;
-    final token = _tokenFromLaunchUrl(url);
+    final token = icourseTokenFromLaunchUrl(url);
     if (token == null) return false;
     _handledToken = true;
     _complete(token);
@@ -297,9 +394,13 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
 
   Future<void> _complete(String token) async {
     if (!mounted) return;
+    final desktopSession = _desktopSession;
+    _desktopSession = null;
+    if (desktopSession != null) unawaited(desktopSession.close());
     setState(() {
       _completing = true;
       _error = null;
+      _desktopWindowOpen = false;
     });
     try {
       final profile = await IcourseClient.instance.adoptToken(token);
@@ -424,6 +525,10 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
   }
 
   void _reload() {
+    if (_useDesktopWindow) {
+      unawaited(_restartDesktopLogin());
+      return;
+    }
     final controller = _controller;
     if (controller == null) return;
     _startedAt = DateTime.now();
@@ -502,10 +607,12 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
                     ],
                   ),
                 ),
-                if (_controller != null && !_completing)
+                if ((_useDesktopWindow || _controller != null) && !_completing)
                   IconButton(
                     tooltip: '刷新',
-                    onPressed: _reload,
+                    onPressed: _useDesktopWindow && _desktopStarting
+                        ? null
+                        : _reload,
                     icon: const Icon(Icons.refresh),
                   ),
                 const SizedBox(width: 8),
@@ -519,8 +626,11 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
 
   Widget _buildBody() {
     if (!_supported) return _buildUnsupported();
+    if (_useDesktopWindow) return _buildDesktopBody();
     final controller = _controller;
-    if (controller == null) return _buildUnsupported();
+    if (controller == null) {
+      return const Center(child: M3ECircularProgressIndicator());
+    }
 
     return Stack(
       children: [
@@ -535,34 +645,104 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
               value: _progress > 0 && _progress < 1 ? _progress : null,
             ),
           ),
-        if (_completing)
-          Positioned.fill(
-            child: ColoredBox(
-              color: Theme.of(
-                context,
-              ).colorScheme.scrim.withValues(alpha: 0.32),
-              child: Center(
-                child: M3ESegmentedList(
-                  itemCount: 1,
-                  outerRadius: 20,
-                  padding: const EdgeInsets.all(24),
-                  itemBuilder: (_, __) => Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const M3ECircularProgressIndicator(),
-                      const SizedBox(height: 14),
-                      Text(
-                        '正在保存未来学苑登录状态…',
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
-                    ],
+        if (_completing) Positioned.fill(child: _buildCompletingOverlay()),
+        if (_error != null) Positioned.fill(child: _buildErrorOverlay()),
+      ],
+    );
+  }
+
+  Widget _buildDesktopBody() {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Stack(
+      children: [
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _loading || _desktopWindowOpen
+                        ? Icons.open_in_new
+                        : Icons.web_asset_off_outlined,
+                    size: 48,
+                    color: _loading || _desktopWindowOpen
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
                   ),
-                ),
+                  const SizedBox(height: 12),
+                  Text(
+                    _loading
+                        ? '正在打开未来学苑登录窗口…'
+                        : _desktopWindowOpen
+                        ? '已打开未来学苑登录窗口'
+                        : '登录窗口已关闭',
+                    textAlign: TextAlign.center,
+                    style: textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _loading
+                        ? '请稍候，登录窗口会自动弹出。'
+                        : _desktopWindowOpen
+                        ? '请在弹出的窗口中完成登录。登录成功后，本页会自动继续。'
+                        : '请重新打开登录窗口完成登录；登录成功后会自动返回。',
+                    textAlign: TextAlign.center,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (_loading) ...[
+                    const SizedBox(height: 20),
+                    const M3ECircularProgressIndicator(size: 28),
+                  ],
+                  const SizedBox(height: 20),
+                  M3EFilledButton(
+                    onPressed: _loading
+                        ? null
+                        : () => unawaited(_restartDesktopLogin()),
+                    child: Text(_desktopWindowOpen ? '重新打开登录窗口' : '打开登录窗口'),
+                  ),
+                  const SizedBox(height: 8),
+                  M3EOutlinedButton(
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    child: const Text('返回'),
+                  ),
+                ],
               ),
             ),
           ),
+        ),
+        if (_completing) Positioned.fill(child: _buildCompletingOverlay()),
         if (_error != null) Positioned.fill(child: _buildErrorOverlay()),
       ],
+    );
+  }
+
+  Widget _buildCompletingOverlay() {
+    return ColoredBox(
+      color: Theme.of(context).colorScheme.scrim.withValues(alpha: 0.32),
+      child: Center(
+        child: M3ESegmentedList(
+          itemCount: 1,
+          outerRadius: 20,
+          padding: const EdgeInsets.all(24),
+          itemBuilder: (_, __) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const M3ECircularProgressIndicator(),
+              const SizedBox(height: 14),
+              Text(
+                '正在保存未来学苑登录状态…',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -627,8 +807,8 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
               const Text('当前平台暂不支持应用内登录'),
               const SizedBox(height: 6),
               Text(
-                '未来学苑门户登录需要在 Android / iOS 应用内完成。'
-                '桌面端和网页版可以先在手机端绑定，之后会自动同步登录状态。',
+                '未来学苑登录需要在应用内完成。网页版暂不支持应用内登录，'
+                '请使用桌面端或手机端。',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
               ),
@@ -643,35 +823,4 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
       ),
     );
   }
-}
-
-/// 生成与官方 Moodle App 相同格式的 passport。
-String _randomPassport() {
-  final random = Random.secure();
-  final bytes = List<int>.generate(16, (_) => random.nextInt(256));
-  return base64Url.encode(bytes).replaceAll('=', '');
-}
-
-/// 从 `myxlf://token=...`（或站点强制的其他 scheme）中取出 wstoken。
-String? _tokenFromLaunchUrl(String url) {
-  final match = RegExp(r'token=([^&#]+)').firstMatch(url);
-  if (match == null) return null;
-  return _decodeLaunchToken(match.group(1)!);
-}
-
-String? _decodeLaunchToken(String encoded) {
-  var value = Uri.decodeComponent(encoded).trim();
-  if (value.isEmpty) return null;
-  value = value.replaceAll('-', '+').replaceAll('_', '/');
-  final padding = (4 - value.length % 4) % 4;
-  if (padding > 0) value = value + ('=' * padding);
-  try {
-    final decoded = utf8.decode(base64.decode(value));
-    final parts = decoded.split(':::');
-    if (parts.length >= 2 && parts[1].isNotEmpty) return parts[1];
-    if (!decoded.contains(':::') && decoded.isNotEmpty) return decoded;
-  } catch (_) {
-    // 不是合法的 base64 / token 时返回 null。
-  }
-  return null;
 }

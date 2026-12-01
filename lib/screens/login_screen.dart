@@ -498,7 +498,7 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
         const SizedBox(height: 8),
         Text(
-          '应用内登录需要在 Android / iOS 上完成；桌面端可先在手机端绑定。',
+          '桌面端会打开独立的登录窗口；网页版暂不支持应用内登录。',
           style: Theme.of(
             context,
           ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
