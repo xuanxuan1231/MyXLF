@@ -40,8 +40,20 @@ class EnhancementSettings extends ChangeNotifier {
     description: '当平台显示的总分满分包含未参加的科目时，改为按实际参加科目的满分之和计算总分满分与得分率。',
   );
 
+  /// 学科报告补充手机版才有的逐题年级统计。
+  static const EnhancementFeature mobileGradeStats = EnhancementFeature(
+    id: 'mobile_grade_stats',
+    title: '补充逐题年级统计',
+    description:
+        '学科分析报告优先使用手机版数据，补充桌面版未展示的'
+        '「年级最高分 / 平均分 / 得分率」。',
+  );
+
   /// 全部增强功能。后续新增功能只需在这里注册。
-  static const List<EnhancementFeature> features = [actualTotalFullScore];
+  static const List<EnhancementFeature> features = [
+    actualTotalFullScore,
+    mobileGradeStats,
+  ];
 
   static const String _enabledPrefix = 'xlf_enhancement_enabled_';
   static const String _noticeHiddenPrefix = 'xlf_enhancement_notice_hidden_';

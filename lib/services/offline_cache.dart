@@ -55,8 +55,15 @@ class OfflineCache {
     String? username,
     required String testId,
     required String paperId,
+    String? variant,
   }) {
-    return ['subject', username ?? '', testId, paperId].join('|');
+    return [
+      'subject',
+      username ?? '',
+      testId,
+      paperId,
+      if (variant != null) variant,
+    ].join('|');
   }
 
   /// 读取缓存；不存在、内容损坏或本地存储不可用时返回 null。

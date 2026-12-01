@@ -8,6 +8,7 @@ import 'package:xlf/services/enhancement_settings.dart';
 import 'package:xlf/services/parsers.dart';
 import 'package:xlf/theme/app_theme.dart';
 import 'package:xlf/widgets/app_top_bar.dart';
+import 'package:xlf/widgets/enhancement_hint.dart';
 import 'package:xlf/widgets/enhancement_notice.dart';
 
 void main() {
@@ -234,6 +235,48 @@ void main() {
         reason: '只要功能启用就展示提示',
       );
     });
+
+    test('逐题年级统计默认开启，并按考试 / 科目分别关闭提示', () async {
+      final settings = EnhancementSettings.instance;
+      await settings.init();
+
+      expect(settings.isEnabled(EnhancementSettings.mobileGradeStats), isTrue);
+      expect(
+        settings.shouldShowNotice(
+          EnhancementSettings.mobileGradeStats,
+          hasEffect: true,
+          scope: 'exam-1|paper-1',
+        ),
+        isTrue,
+      );
+
+      settings.dismissNoticeOnce(
+        EnhancementSettings.mobileGradeStats,
+        scope: 'exam-1|paper-1',
+      );
+      expect(
+        settings.shouldShowNotice(
+          EnhancementSettings.mobileGradeStats,
+          scope: 'exam-1|paper-1',
+        ),
+        isFalse,
+      );
+      expect(
+        settings.shouldShowNotice(
+          EnhancementSettings.mobileGradeStats,
+          scope: 'exam-1|paper-2',
+        ),
+        isTrue,
+      );
+      expect(
+        settings.shouldShowNotice(
+          EnhancementSettings.mobileGradeStats,
+          hasEffect: false,
+          scope: 'exam-1|paper-2',
+        ),
+        isFalse,
+      );
+    });
   });
 
   group('增强功能提示条', () {
@@ -276,6 +319,30 @@ void main() {
     });
   });
 
+  group('紧凑增强提示', () {
+    testWidgets('整条提示可点击，淡出后触发关闭，且没有独立按钮', (tester) async {
+      var tapped = 0;
+      const message = '已补充逐题年级统计，点按关闭提示';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: EnhancementHint(message: message, onTap: () => tapped++),
+          ),
+        ),
+      );
+
+      expect(find.text(message), findsOneWidget);
+      expect(find.text('收起'), findsNothing);
+      expect(find.byType(M3EFilledButton), findsNothing);
+      expect(find.byType(M3ETextButton), findsNothing);
+
+      await tester.tap(find.byType(EnhancementHint));
+      await tester.pumpAndSettle();
+      expect(tapped, 1);
+    });
+  });
+
   group('增强功能设置页', () {
     testWidgets('开关默认开启，关闭后写入本地设置', (tester) async {
       SharedPreferences.setMockInitialValues({});
@@ -292,11 +359,16 @@ void main() {
       expect(find.text('增强功能'), findsWidgets);
       expect(find.byType(AppTopBar), findsOneWidget);
       expect(find.text('按实考科目计算总分满分'), findsOneWidget);
+      expect(find.text('补充逐题年级统计'), findsOneWidget);
 
-      final tile = tester.widget<SwitchListTile>(find.byType(SwitchListTile));
+      final actualTotalTile = find.ancestor(
+        of: find.text('按实考科目计算总分满分'),
+        matching: find.byType(SwitchListTile),
+      );
+      final tile = tester.widget<SwitchListTile>(actualTotalTile);
       expect(tile.value, isTrue);
 
-      await tester.tap(find.byType(SwitchListTile));
+      await tester.tap(actualTotalTile);
       await tester.pump();
 
       final prefs = await SharedPreferences.getInstance();

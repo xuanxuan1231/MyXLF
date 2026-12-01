@@ -5,15 +5,17 @@ import 'package:m3e_core/m3e_core.dart';
 
 import '../models/models.dart';
 import '../services/app_log.dart';
+import '../services/enhancement_settings.dart';
 import '../services/log_sanitizer.dart';
 import '../services/offline_cache.dart';
-import '../services/parsers.dart';
 import '../services/raw_capture.dart';
 import '../services/raw_capture_export.dart';
+import '../services/subject_report_parser.dart';
 import '../services/xlf_client.dart';
 import '../theme/app_theme.dart';
 import '../theme/responsive.dart';
 import '../widgets/chart_image.dart';
+import '../widgets/enhancement_hint.dart';
 import '../widgets/offline_notice.dart';
 import '../widgets/question_answers_section.dart';
 import '../widgets/report_insights_card.dart';
@@ -58,7 +60,18 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
   @override
   void initState() {
     super.initState();
+    EnhancementSettings.instance.addListener(_onEnhancementChanged);
     _load();
+  }
+
+  @override
+  void dispose() {
+    EnhancementSettings.instance.removeListener(_onEnhancementChanged);
+    super.dispose();
+  }
+
+  void _onEnhancementChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _load() async {
@@ -66,13 +79,21 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
       _loading = true;
       _error = null;
     });
+    final preferMobile = EnhancementSettings.instance.isEnabled(
+      EnhancementSettings.mobileGradeStats,
+    );
+    // 手机版与桌面版分开缓存：关闭增强功能后不会误读带年级统计的手机版缓存。
     final cacheKey = OfflineCache.instance.subjectReportKey(
       username: XlfClient.instance.currentUsername,
       testId: widget.link.testId,
       paperId: widget.link.paperId,
+      variant: preferMobile ? 'mobile' : 'desktop',
     );
     try {
-      final html = await XlfClient.instance.fetchSubjectReportHtml(widget.link);
+      final html = await XlfClient.instance.fetchSubjectReportHtml(
+        widget.link,
+        preferMobile: preferMobile,
+      );
       // 先保存原始响应再解析：解析失败时也要能导出这次响应用于排查。
       RawCaptureStore.instance.add(
         kind: RawCaptureKind.subjectReport,
@@ -80,7 +101,7 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
         body: html,
         meta: {'test_id': widget.link.testId, 'paper_id': widget.link.paperId},
       );
-      final report = Parsers.parseSubjectReport(html);
+      final report = SubjectReportParser.parse(html);
       // 解析成功后才覆盖离线缓存，避免坏响应把上一份可用缓存冲掉。
       await OfflineCache.instance.write(cacheKey, html);
       AppLog.instance.info(
@@ -105,7 +126,7 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
       final cached = await OfflineCache.instance.read(cacheKey);
       if (cached != null) {
         try {
-          final report = Parsers.parseSubjectReport(cached.html);
+          final report = SubjectReportParser.parse(cached.html);
           AppLog.instance.warn(
             '学科报告加载失败，已使用离线缓存',
             attributes: {
@@ -180,6 +201,33 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
     );
   }
 
+  /// 逐题年级统计增强功能的提示范围：同一场考试的不同科目分开记忆。
+  String get _gradeStatsScope => '${widget.link.testId}|${widget.link.paperId}';
+
+  bool _hasGradeStats(SubjectReport report) => report.questions.any(
+    (q) =>
+        q.gradeMaxScore != null ||
+        q.gradeAverageScore != null ||
+        q.gradeScoreRate != null,
+  );
+
+  bool _shouldShowGradeStatsHint(SubjectReport report) {
+    return EnhancementSettings.instance.shouldShowNotice(
+      EnhancementSettings.mobileGradeStats,
+      hasEffect: _hasGradeStats(report),
+      scope: _gradeStatsScope,
+    );
+  }
+
+  Widget _buildGradeStatsHint() {
+    final settings = EnhancementSettings.instance;
+    final feature = EnhancementSettings.mobileGradeStats;
+    return EnhancementHint(
+      message: '已补充逐题年级统计，点按关闭提示',
+      onTap: () => settings.dismissNoticeOnce(feature, scope: _gradeStatsScope),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final subjectName = widget.link.subjectName;
@@ -235,6 +283,7 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
       );
     }
     final report = _report!;
+    final showGradeStatsHint = _shouldShowGradeStatsHint(report);
     final leftSections = <Widget>[
       if (_fromCache && _cachedAt != null)
         OfflineNotice(savedAt: _cachedAt!, onRetry: _load),
@@ -270,6 +319,17 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _sectionTitle('卷面作答'),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
+            alignment: Alignment.topCenter,
+            child: showGradeStatsHint
+                ? Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: _buildGradeStatsHint(),
+                  )
+                : const SizedBox(width: double.infinity),
+          ),
           QuestionAnswersSection(
             questions: report.questions,
             answerSheetForm: report.answerSheet,

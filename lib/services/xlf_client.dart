@@ -9,6 +9,7 @@ import 'package:dio_cookie_manager/dio_cookie_manager.dart';
 
 import '../config.dart';
 import '../models/models.dart';
+import 'mobile_report_client.dart';
 import 'aes_crypto.dart';
 import 'app_log.dart';
 import 'dio_platform.dart';
@@ -85,6 +86,15 @@ class XlfClient {
   String? _username;
   String? _password;
 
+  /// 登录时平台返回的学校 / 班级。
+  ///
+  /// 微信端登录需要用它选择班级（`classId_schoolId`）。
+  String? _schoolId;
+  String? _classId;
+
+  /// 移动版报告传输层；与桌面版会话分开维护。
+  MobileReportClient? _mobileClient;
+
   /// 会话恢复的并发合并：多个过期请求共享同一次恢复结果。
   Future<XlfException?>? _sessionRecoveryFuture;
 
@@ -155,6 +165,9 @@ class XlfClient {
     await _cookieJar.deleteAll();
     _username = null;
     _password = null;
+    _schoolId = null;
+    _classId = null;
+    _mobileClient = null;
     _lockedUsername = null;
     _lockedMessage = null;
     _credentialsRejected = false;
@@ -164,7 +177,10 @@ class XlfClient {
   }
 
   /// 清除 Cookie，但保留当前账号身份，供 [login] 重新认证使用。
-  Future<void> _clearCookies() => _cookieJar.deleteAll();
+  Future<void> _clearCookies() async {
+    _mobileClient?.reset();
+    await _cookieJar.deleteAll();
+  }
 
   /// 会话 Cookie 的作用范围（登录与业务请求都在同一主机）。
   static final Uri _cookieScope = Uri.parse(kBaseUrl);
@@ -181,6 +197,7 @@ class XlfClient {
     Uri.parse(kStudentReportUrl),
     Uri.parse(kSubjectReportUrl),
     Uri.parse(kAccountInfoUrl),
+    Uri.parse(kWeChatReportCardUrl),
   ];
 
   /// 备份当前会话 Cookie（登录失败时回滚用）。
@@ -545,6 +562,9 @@ class XlfClient {
 
       _username = username;
       _password = password;
+      _schoolId = schoolId;
+      _classId = classId;
+      _mobileClient = null;
       _lockedUsername = null;
       _lockedMessage = null;
       _credentialsRejected = false;
@@ -823,8 +843,45 @@ class XlfClient {
   }
 
   /// 学科分析报告。
-  Future<String> fetchSubjectReportHtml(SubjectLink link) async {
+  ///
+  /// [preferMobile] 为 true 时优先走手机版（含逐题年级最高 / 平均 / 得分率），
+  /// 失败或关闭该增强功能时回退到桌面版，保证功能可用。
+  Future<String> fetchSubjectReportHtml(
+    SubjectLink link, {
+    bool preferMobile = true,
+  }) async {
     final startedAt = DateTime.now();
+
+    final mobile = preferMobile ? _mobileReportClient() : null;
+    if (mobile != null) {
+      try {
+        final html = await mobile.fetchSubjectReportHtml(
+          testId: link.testId,
+          paperId: link.paperId,
+          subjectName: link.subjectName,
+        );
+        if (html.trim().isNotEmpty) {
+          _logPageResponse(
+            '学科报告(手机版)',
+            html,
+            startedAt,
+            testId: link.testId,
+            paperId: link.paperId,
+          );
+          return html;
+        }
+      } catch (e) {
+        AppLog.instance.warn(
+          '手机版学科报告获取失败，回退桌面版',
+          attributes: {'error': e.runtimeType.toString()},
+        );
+      }
+    } else if (preferMobile) {
+      AppLog.instance.debug('缺少微信端登录信息，直接使用桌面版学科报告');
+    } else {
+      AppLog.instance.debug('已关闭逐题年级统计，使用桌面版学科报告');
+    }
+
     final resp = await _postForm(
       '$kSubjectReportUrl?showSubjectStudentReport',
       link.toForm(),
@@ -838,6 +895,31 @@ class XlfClient {
       paperId: link.paperId,
     );
     return html;
+  }
+
+  /// 懒创建移动版报告客户端；缺少学校 / 班级信息时返回 null。
+  MobileReportClient? _mobileReportClient() {
+    final username = _username;
+    final password = _password;
+    final schoolId = _schoolId;
+    final classId = _classId;
+    if (username == null ||
+        password == null ||
+        schoolId == null ||
+        classId == null ||
+        schoolId.isEmpty ||
+        classId.isEmpty) {
+      return null;
+    }
+    return _mobileClient ??= MobileReportClient(
+      dio: _dio,
+      credentials: MobileReportCredentials(
+        username: username,
+        password: password,
+        schoolId: schoolId,
+        classId: classId,
+      ),
+    );
   }
 
   void _logPageResponse(
@@ -1235,6 +1317,7 @@ class _SessionGuardInterceptor extends Interceptor {
     final options = response.requestOptions;
     // 登录流程内的请求不拦截；已重试过的请求不再重试，避免死循环。
     if (options.extra['xlf_login_request'] == true ||
+        options.extra[kAuxRequestExtra] == true ||
         options.extra['xlf_session_retried'] == true) {
       handler.next(response);
       return;

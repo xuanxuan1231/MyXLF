@@ -62,6 +62,26 @@ const String kStudentReportUrl = '$kBaseUrl/report/NewStudentReport.a';
 const String kSubjectReportUrl =
     '$kBaseUrl/report/SubjectReportSmallPointsAction.a';
 
+/// 微信端（移动版）基础地址。
+///
+/// 移动版学科报告包含桌面版没有的「逐题年级最高分 / 平均分 / 得分率」。
+/// 通过微信端入口换取票据后，由 tqweb 的移动报告接口渲染。
+/// 构建时可覆盖：`--dart-define=XLF_WECHAT_BASE_URL=https://host/wxtqweb`
+const String kWeChatBaseUrl = String.fromEnvironment(
+  'XLF_WECHAT_BASE_URL',
+  defaultValue: 'https://test.k12media.cn/wxtqweb',
+);
+
+/// 微信端登录提交地址（明文账号密码）。
+const String kWeChatLoginCheckUrl = '$kWeChatBaseUrl/j_acegi_security_check';
+
+/// 微信端成绩单入口；`?showReportForTqWeb` 会 302 到移动版报告。
+const String kWeChatReportCardUrl =
+    '$kWeChatBaseUrl/otheraction/report/ReportCardAction.a';
+
+/// 移动版报告接口（与桌面版共用 tqweb 后端）。
+const String kMobileReportUrl = '$kBaseUrl/report/ShowReportForMobileAction.a';
+
 /// 账户信息地址（读取用户名 / 学校 / 班级等基本信息）。
 const String kAccountInfoUrl = '$kBaseUrl/useradmin/ChangePasswordAction.a';
 

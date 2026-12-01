@@ -66,6 +66,31 @@ server {
 代理对 `Referer` 的重写是必需的：平台的 DWR 接口会校验 `Referer`，而浏览器
 不允许前端脚本自定义该请求头。
 
+学科报告会优先通过移动版报告获取逐题年级统计。Web 部署如果也要
+启用这条链路，需要把 `/wxtqweb` 一并代理，并指定微信端地址：
+
+```bash
+fvm flutter build web --release \
+  --dart-define=XLF_BASE_URL=https://app.example.com/tqweb \
+  --dart-define=XLF_WECHAT_BASE_URL=https://app.example.com/wxtqweb
+```
+
+```nginx
+location /wxtqweb/ {
+    proxy_pass https://test.k12media.cn/wxtqweb/;
+    proxy_set_header Host test.k12media.cn;
+    proxy_set_header Referer https://test.k12media.cn/wxtqweb/otheraction/report/ReportCardAction.a;
+    proxy_cookie_domain test.k12media.cn app.example.com;
+}
+```
+
+移动报告接口本身在 `/tqweb` 下；客户端会把平台返回的绝对地址改写到
+`XLF_BASE_URL` 同源，因此不需要额外暴露上游端口。若代理条件不具备，
+App 会自动回退到桌面版学科报告（不含逐题年级统计）。
+
+该功能属于「增强功能 → 补充逐题年级统计」，默认开启，可在
+「账户 → 增强功能」中随时关闭；关闭后学科报告直接使用桌面版数据。
+
 如果无法做同源代理，则必须让平台在响应中返回
 `Access-Control-Allow-Origin` 与 `Access-Control-Allow-Credentials`，并允许
 `Cookie` 跨域携带。
