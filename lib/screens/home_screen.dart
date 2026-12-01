@@ -7,6 +7,7 @@ import '../services/account_store.dart';
 import '../services/app_log.dart';
 import '../services/exam_search.dart';
 import '../services/icourse_client.dart';
+import '../services/icourse_links.dart';
 import '../services/icourse_telemetry.dart';
 import '../services/log_sanitizer.dart';
 import '../services/offline_cache.dart';
@@ -17,6 +18,7 @@ import '../theme/responsive.dart';
 import '../widgets/app_pull_to_refresh.dart';
 import '../widgets/app_top_bar.dart';
 import '../widgets/beta_notice.dart';
+import '../widgets/icourse_web_link_button.dart';
 import '../widgets/offline_notice.dart';
 import 'icourse_web_login_screen.dart';
 import 'icourse_course_screen.dart';
@@ -595,6 +597,9 @@ class _HomeScreenState extends State<HomeScreen> {
               title: title,
               subtitle: subtitle.isEmpty ? null : subtitle,
               actions: [
+                // 未来学苑课程成绩对应网站的成绩册概览，可在浏览器中查看。
+                if (_source == _HomeSource.icourse)
+                  IcourseWebLinkButton(uri: IcourseLinks.courseOverviewGrades),
                 // 桌面端没有下拉刷新手势，提供显式刷新入口。
                 if (context.isDesktopPlatform)
                   IconButton(

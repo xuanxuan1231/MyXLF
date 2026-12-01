@@ -4,10 +4,12 @@ import 'package:m3e_core/m3e_core.dart';
 import '../models/icourse_models.dart';
 import '../services/app_log.dart';
 import '../services/icourse_client.dart';
+import '../services/icourse_links.dart';
 import '../services/icourse_telemetry.dart';
 import '../theme/responsive.dart';
 import '../widgets/beta_notice.dart';
 import '../widgets/icourse_score_style.dart';
+import '../widgets/icourse_web_link_button.dart';
 import '../widgets/report_page_scaffold.dart';
 import 'icourse_attempt_review_screen.dart';
 
@@ -91,6 +93,7 @@ class _IcourseCourseScreenState extends State<IcourseCourseScreen> {
             onPressed: _loading ? null : _load,
             icon: const Icon(Icons.refresh),
           ),
+        IcourseWebLinkButton(uri: IcourseLinks.course(widget.course.id)),
       ],
       body: _buildBody(),
     );

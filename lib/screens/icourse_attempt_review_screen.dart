@@ -4,6 +4,7 @@ import 'package:m3e_core/m3e_core.dart';
 import '../models/icourse_models.dart';
 import '../services/app_log.dart';
 import '../services/icourse_client.dart';
+import '../services/icourse_links.dart';
 import '../services/icourse_telemetry.dart';
 import '../services/log_sanitizer.dart';
 import '../services/raw_capture.dart';
@@ -13,6 +14,7 @@ import '../widgets/math_text.dart';
 import '../theme/responsive.dart';
 import '../widgets/beta_notice.dart';
 import '../widgets/icourse_score_style.dart';
+import '../widgets/icourse_web_link_button.dart';
 import '../widgets/report_page_scaffold.dart';
 
 /// icourse 测验作答回顾：逐题内容、我的作答、正确答案与反馈。
@@ -243,6 +245,7 @@ class _IcourseAttemptReviewScreenState
             onPressed: _exportRawReview,
             icon: const Icon(Icons.data_object),
           ),
+        IcourseWebLinkButton(uri: IcourseLinks.quizReview(_attempt.id)),
       ],
       body: _buildBody(),
     );

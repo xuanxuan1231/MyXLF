@@ -6,6 +6,7 @@ import 'package:xlf/models/icourse_models.dart';
 import 'package:xlf/models/models.dart';
 import 'package:xlf/services/account_store.dart';
 import 'package:xlf/services/icourse_client.dart';
+import 'package:xlf/services/icourse_launch.dart';
 
 void main() {
   group('icourse 题目 HTML 提取', () {
@@ -446,6 +447,35 @@ void main() {
       expect(cleared!.hasIcourseAccount, isFalse);
       expect(cleared.icourseConnected, isFalse);
       expect(vault.data.containsKey('icourse-token:张三'), isFalse);
+    });
+  });
+
+  group('未来学苑登录链接', () {
+    test('从自定义 scheme 中解析 token', () {
+      final encoded = base64Url
+          .encode(utf8.encode('passport:::abc123:::extra'))
+          .replaceAll('=', '');
+      expect(icourseTokenFromLaunchUrl('myxlf://token=$encoded'), 'abc123');
+      expect(
+        icourseTokenFromLaunchUrl(
+          'myxlf://token=${Uri.encodeComponent(encoded)}&foo=bar',
+        ),
+        'abc123',
+      );
+    });
+
+    test('非法 token 返回 null', () {
+      expect(icourseTokenFromLaunchUrl('myxlf://'), isNull);
+      expect(icourseTokenFromLaunchUrl('myxlf://token=not-base64!'), isNull);
+      expect(icourseTokenFromLaunchUrl('https://example.com/'), isNull);
+    });
+
+    test('passport 每次随机且非空', () {
+      final first = randomIcoursePassport();
+      final second = randomIcoursePassport();
+      expect(first, isNotEmpty);
+      expect(first, matches(RegExp(r'^[A-Za-z0-9_-]+$')));
+      expect(first, isNot(second));
     });
   });
 }

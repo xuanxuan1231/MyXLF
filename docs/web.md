@@ -78,6 +78,7 @@ Web 端的会话 Cookie 由浏览器管理，`JSESSIONID` 通常是 `HttpOnly`�
 
 ## 已知限制
 
+- 未来学苑应用内登录暂不支持 Web 版；请使用 Android / iOS / macOS / Windows / Linux 客户端。
 - 保存图片等同于浏览器下载，不会进入系统相册。
 - 分享依赖浏览器对 Web Share API 的支持（移动端浏览器通常支持，桌面端多数
   回退为下载）。
