@@ -16,6 +16,7 @@ import '../services/app_log.dart';
 import '../services/icourse_client.dart';
 import '../services/icourse_telemetry.dart';
 import '../services/profile_login.dart';
+import '../services/webview_settings.dart';
 import '../widgets/account_conflict_dialog.dart';
 import '../widgets/beta_notice.dart';
 
@@ -172,6 +173,8 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
         ),
       );
     _controller = controller;
+    await configureWebViewSettings(controller);
+    if (!mounted) return;
     if (widget.forceLogin) {
       await _clearWebCookies();
       if (!mounted) return;
