@@ -16,6 +16,7 @@ import '../theme/app_theme.dart';
 import '../theme/responsive.dart';
 import '../widgets/chart_image.dart';
 import '../widgets/enhancement_hint.dart';
+import '../widgets/level_tag.dart';
 import '../widgets/offline_notice.dart';
 import '../widgets/question_answers_section.dart';
 import '../widgets/report_insights_card.dart';
@@ -32,6 +33,8 @@ class SubjectReportScreen extends StatefulWidget {
     required this.link,
     this.level,
     this.criticalLevel,
+    this.grade,
+    this.gradeScore,
   });
 
   final SubjectLink link;
@@ -41,6 +44,10 @@ class SubjectReportScreen extends StatefulWidget {
 
   /// 学科进入的更高层次临界区。
   final int? criticalLevel;
+
+  /// 科目等级与等级分（来自总分分析报告的成绩单）。
+  final String? grade;
+  final double? gradeScore;
 
   @override
   State<SubjectReportScreen> createState() => _SubjectReportScreenState();
@@ -380,6 +387,16 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
   Widget _buildHero(SubjectReport report) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final useGradeScore =
+        EnhancementSettings.instance.isEnabled(
+          EnhancementSettings.gradeScorePrimary,
+        ) &&
+        widget.gradeScore != null;
+    final displayScore = useGradeScore ? widget.gradeScore! : report.score;
+    final gradeLabel = SubjectScore.formatGradeLabel(
+      grade: widget.grade,
+      gradeScore: useGradeScore ? null : widget.gradeScore,
+    );
     return M3ESegmentedList(
       itemCount: 1,
       outerRadius: 24,
@@ -399,7 +416,7 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
                       textBaseline: TextBaseline.alphabetic,
                       children: [
                         Text(
-                          _fmt(report.score),
+                          _fmt(displayScore),
                           style: _heroScoreStyle(scheme),
                         ),
                         Text(
@@ -409,18 +426,48 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
                             fontWeight: FontWeight.w500,
                           ),
                         ),
+                        if (useGradeScore)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 4),
+                            child: Text(
+                              '等级分',
+                              style: textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '得分率 ${_pct(report.scoreRate)} · 失分 ${_fmt(report.lostScore)}',
+                      useGradeScore
+                          ? '卷面 ${_fmt(report.score)} / ${_fmt(report.fullScore)}'
+                                ' · 卷面得分率 ${_pct(report.scoreRate)}'
+                                ' · 失分 ${_fmt(report.lostScore)}'
+                          : '得分率 ${_pct(report.scoreRate)}'
+                                ' · 失分 ${_fmt(report.lostScore)}',
                       style: textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
-                    if (widget.criticalLevel != null) ...[
+                    if (gradeLabel != null || widget.criticalLevel != null) ...[
                       const SizedBox(height: 6),
-                      CriticalLevelHint(level: widget.criticalLevel!),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (gradeLabel != null)
+                            LevelTag(
+                              label: gradeLabel,
+                              background: scheme.tertiaryContainer,
+                              foreground: scheme.onTertiaryContainer,
+                              icon: Icons.workspace_premium_outlined,
+                            ),
+                          if (widget.criticalLevel != null)
+                            CriticalLevelHint(level: widget.criticalLevel!),
+                        ],
+                      ),
                     ],
                   ],
                 ),

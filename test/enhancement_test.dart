@@ -158,6 +158,26 @@ void main() {
       );
     });
 
+    test('总分按等级分重算默认开启，关闭后会持久化', () async {
+      final settings = EnhancementSettings.instance;
+      await settings.init();
+
+      expect(settings.isEnabled(EnhancementSettings.gradeScorePrimary), isTrue);
+      expect(settings.useGradeScoreTotal, isTrue);
+
+      await settings.setUseGradeScoreTotal(false);
+      expect(settings.useGradeScoreTotal, isFalse);
+
+      settings.resetForTest();
+      await settings.init();
+      expect(settings.useGradeScoreTotal, isFalse);
+
+      await settings.setUseGradeScoreTotal(true);
+      settings.resetForTest();
+      await settings.init();
+      expect(settings.useGradeScoreTotal, isTrue);
+    });
+
     test('永久关闭提示会写入本地，但不会关闭功能', () async {
       final settings = EnhancementSettings.instance;
       await settings.init();
@@ -359,6 +379,13 @@ void main() {
       expect(find.text('增强功能'), findsWidgets);
       expect(find.byType(AppTopBar), findsOneWidget);
       expect(find.text('按实考科目计算总分满分'), findsOneWidget);
+      expect(find.text('以等级分作为主要显示'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('补充逐题年级统计'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('补充逐题年级统计'), findsOneWidget);
 
       final actualTotalTile = find.ancestor(
@@ -376,6 +403,21 @@ void main() {
         prefs.getBool('xlf_enhancement_enabled_actual_total_full_score'),
         isFalse,
       );
+
+      await tester.scrollUntilVisible(
+        find.text('总分也按等级分重算'),
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final gradeTotalTile = find.ancestor(
+        of: find.text('总分也按等级分重算'),
+        matching: find.byType(SwitchListTile),
+      );
+      expect(tester.widget<SwitchListTile>(gradeTotalTile).value, isTrue);
+
+      await tester.tap(gradeTotalTile);
+      await tester.pump();
+      expect(prefs.getBool('xlf_enhancement_grade_score_total'), isFalse);
     });
   });
 }

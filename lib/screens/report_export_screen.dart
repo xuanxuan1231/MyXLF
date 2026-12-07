@@ -239,8 +239,18 @@ class _ExportCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     final score = report.scoreReport;
     final fullScore = _effectiveFullScore(score);
-    final rate = fullScore != null && fullScore > 0 && score.totalScore != null
-        ? score.totalScore! / fullScore
+    final settings = EnhancementSettings.instance;
+    final useGradeScore = settings.isEnabled(
+      EnhancementSettings.gradeScorePrimary,
+    );
+    final useGradeTotal =
+        useGradeScore && settings.useGradeScoreTotal && score.hasGradeScores;
+    final displayTotal = useGradeTotal
+        ? (score.gradeScoreTotal ?? score.totalScore)
+        : score.totalScore;
+    final rawTotal = score.rawSubjectScoreTotal;
+    final rate = fullScore != null && fullScore > 0 && displayTotal != null
+        ? displayTotal / fullScore
         : null;
     final subjects = _subjects(report);
 
@@ -298,7 +308,7 @@ class _ExportCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '总分',
+                        useGradeTotal ? '赋分总分' : '总分',
                         style: theme.textTheme.labelMedium?.copyWith(
                           color: scheme.onPrimaryContainer,
                         ),
@@ -309,7 +319,7 @@ class _ExportCard extends StatelessWidget {
                         textBaseline: TextBaseline.alphabetic,
                         children: [
                           Text(
-                            _fmt(score.totalScore),
+                            _fmt(displayTotal),
                             style: theme.textTheme.headlineLarge?.copyWith(
                               fontSize: 46,
                               height: 1,
@@ -330,7 +340,8 @@ class _ExportCard extends StatelessWidget {
                       if (rate != null) ...[
                         const SizedBox(height: 4),
                         Text(
-                          '得分率 ${_pct(rate)}',
+                          '得分率 ${_pct(rate)}'
+                          '${useGradeScore && rawTotal != null ? ' · 卷面 ${_fmt(rawTotal)}' : ''}',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: scheme.onPrimaryContainer,
                           ),
@@ -382,7 +393,13 @@ class _ExportCard extends StatelessWidget {
           const SizedBox(height: 8),
           for (var i = 0; i < subjects.length; i++) ...[
             if (i > 0) Divider(height: 1, color: scheme.outlineVariant),
-            _SubjectLine(subject: subjects[i], score: score),
+            _SubjectLine(
+              subject: subjects[i],
+              score: score,
+              classSize: report.classSize,
+              gradeSize: report.gradeSize,
+              useGradeScorePrimary: useGradeScore,
+            ),
           ],
           const SizedBox(height: 16),
           Divider(height: 1, color: scheme.outlineVariant),
@@ -421,10 +438,19 @@ class _ExportCard extends StatelessWidget {
 }
 
 class _SubjectLine extends StatelessWidget {
-  const _SubjectLine({required this.subject, required this.score});
+  const _SubjectLine({
+    required this.subject,
+    required this.score,
+    this.classSize,
+    this.gradeSize,
+    this.useGradeScorePrimary = false,
+  });
 
   final SubjectScore subject;
   final ScoreReport score;
+  final int? classSize;
+  final int? gradeSize;
+  final bool useGradeScorePrimary;
 
   @override
   Widget build(BuildContext context) {
@@ -432,17 +458,42 @@ class _SubjectLine extends StatelessWidget {
     final scheme = theme.colorScheme;
     final participated = subject.participated;
     final hasComparison = score.participatedSubjectCount > 1;
+    final useGradeScore =
+        useGradeScorePrimary && participated && subject.gradeScore != null;
+    final displayScore = useGradeScore ? subject.gradeScore! : subject.score;
     final rate = participated ? subject.scoreRate : null;
     final average = participated
         ? score.averageScores?.valueFor(subject.name)
         : null;
+    final classRank = participated
+        ? score.classRanks?.valueFor(subject.name)
+        : null;
+    final gradeRank = participated
+        ? score.gradeRanks?.valueFor(subject.name)
+        : null;
+    // 教学班就是行政班时，排名与人数完全相同，不再重复展示。
+    final teachingRankDuplicated =
+        subject.teachingClassRank != null &&
+        classRank != null &&
+        (classRank - subject.teachingClassRank!).abs() < 0.001 &&
+        subject.teachingClassSize == classSize;
     final metrics = [
+      if (useGradeScore) '卷面 ${_fmt(subject.score)}',
       if (average != null) '平均 ${_fmt(average)}',
-      if (participated && score.classRanks?.valueFor(subject.name) != null)
-        '班排 ${_fmt(score.classRanks!.valueFor(subject.name))}',
-      if (participated && score.gradeRanks?.valueFor(subject.name) != null)
-        '年排 ${_fmt(score.gradeRanks!.valueFor(subject.name))}',
+      if (classRank != null)
+        '班排 ${_fmt(classRank)}${classSize == null ? '' : '/$classSize'}',
+      if (gradeRank != null)
+        '年排 ${_fmt(gradeRank)}${gradeSize == null ? '' : '/$gradeSize'}',
+      if (subject.teachingClassRank != null && !teachingRankDuplicated)
+        '教学班 ${subject.teachingClassRank}'
+            '${subject.teachingClassSize == null ? '' : '/${subject.teachingClassSize}'}',
     ].join(' · ');
+    final gradeLabel =
+        SubjectScore.formatGradeLabel(
+          grade: subject.grade,
+          gradeScore: useGradeScore ? null : subject.gradeScore,
+        ) ??
+        '';
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 9),
@@ -468,6 +519,12 @@ class _SubjectLine extends StatelessWidget {
                         '缺考',
                         scheme.surfaceContainerHighest,
                         scheme.onSurfaceVariant,
+                      ),
+                    if (gradeLabel.isNotEmpty)
+                      _tag(
+                        gradeLabel,
+                        scheme.tertiaryContainer,
+                        scheme.onTertiaryContainer,
                       ),
                     if (hasComparison &&
                         identical(score.maxLostSubject, subject))
@@ -495,7 +552,7 @@ class _SubjectLine extends StatelessWidget {
               const SizedBox(width: 12),
               Text(
                 subject.participated
-                    ? '${_fmt(subject.score)} / ${_fmt(subject.fullScore)}'
+                    ? '${_fmt(displayScore)} / ${_fmt(subject.fullScore)}'
                     : '—',
                 style: theme.textTheme.titleSmall?.copyWith(
                   color: subject.participated

@@ -40,6 +40,15 @@ class EnhancementSettings extends ChangeNotifier {
     description: '当平台显示的总分满分包含未参加的科目时，改为按实际参加科目的满分之和计算总分满分与得分率。',
   );
 
+  /// 以等级分作为主要成绩显示。
+  static const EnhancementFeature gradeScorePrimary = EnhancementFeature(
+    id: 'grade_score_primary',
+    title: '以等级分作为主要显示',
+    description:
+        '对提供等级分（赋分）的科目，用等级分作为大号成绩，'
+        '卷面成绩保留为小字说明；总分默认也按等级分口径重算。',
+  );
+
   /// 学科报告补充手机版才有的逐题年级统计。
   static const EnhancementFeature mobileGradeStats = EnhancementFeature(
     id: 'mobile_grade_stats',
@@ -52,17 +61,22 @@ class EnhancementSettings extends ChangeNotifier {
   /// 全部增强功能。后续新增功能只需在这里注册。
   static const List<EnhancementFeature> features = [
     actualTotalFullScore,
+    gradeScorePrimary,
     mobileGradeStats,
   ];
 
   static const String _enabledPrefix = 'xlf_enhancement_enabled_';
   static const String _noticeHiddenPrefix = 'xlf_enhancement_notice_hidden_';
+  static const String _gradeScoreTotalKey = 'xlf_enhancement_grade_score_total';
 
   final Map<String, bool> _enabled = {};
   final Map<String, bool> _noticeHidden = {};
 
   /// 「关闭一次提示」只在当前应用会话内生效，不写入本地存储。
   final Set<String> _dismissedOnce = {};
+
+  /// 开启「以等级分作为主要显示」时，总分是否也按等级分口径重算。默认开启。
+  bool _gradeScoreTotal = true;
 
   bool _initialized = false;
 
@@ -81,6 +95,7 @@ class EnhancementSettings extends ChangeNotifier {
         _noticeHidden[feature.id] =
             prefs.getBool('$_noticeHiddenPrefix${feature.id}') ?? false;
       }
+      _gradeScoreTotal = prefs.getBool(_gradeScoreTotalKey) ?? true;
     } catch (_) {
       // 本地存储不可用时使用默认值：功能仍然可用，只是无法记住选择。
     }
@@ -90,6 +105,21 @@ class EnhancementSettings extends ChangeNotifier {
 
   /// 功能是否开启，未读取到设置时默认开启。
   bool isEnabled(EnhancementFeature feature) => _enabled[feature.id] ?? true;
+
+  /// 「以等级分作为主要显示」开启时，总分是否也按等级分口径重算。
+  bool get useGradeScoreTotal => _gradeScoreTotal;
+
+  /// 修改总分是否按等级分口径重算。
+  Future<void> setUseGradeScoreTotal(bool value) async {
+    _gradeScoreTotal = value;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_gradeScoreTotalKey, value);
+    } catch (_) {
+      // 写入失败时保留当前会话内的状态。
+    }
+  }
 
   /// 用户是否永久关闭了该功能的提示。
   bool isNoticeHidden(EnhancementFeature feature) =>
@@ -162,6 +192,7 @@ class EnhancementSettings extends ChangeNotifier {
     _enabled.clear();
     _noticeHidden.clear();
     _dismissedOnce.clear();
+    _gradeScoreTotal = true;
     _initialized = false;
   }
 }

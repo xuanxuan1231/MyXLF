@@ -179,12 +179,15 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
   }
 
   void _openSubject(TotalReport report, SubjectLink link) {
+    final subject = report.scoreReport.subjectForName(link.subjectName);
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => SubjectReportScreen(
           link: link,
           level: report.subjectLevel(link.subjectName),
           criticalLevel: report.subjectCriticalLevel(link.subjectName),
+          grade: subject?.grade,
+          gradeScore: subject?.gradeScore,
         ),
         settings: const RouteSettings(name: 'Subject Report'),
       ),
@@ -332,25 +335,38 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
 
     // 增强功能只有真的改变了显示值时才提示；没有效果时不打扰用户。
     final showEnhancementNotice = _shouldShowEnhancementNotice(score);
-    final noticeOffset = showEnhancementNotice ? 1 : 0;
+    final showGradeScoreHint = _shouldShowGradeScoreHint(score);
+    final headerCount =
+        1 + (showEnhancementNotice ? 1 : 0) + (showGradeScoreHint ? 1 : 0);
+    final gradeHintIndex = 1 + (showEnhancementNotice ? 1 : 0);
 
     return M3ESegmentedList(
-      itemCount: 1 + noticeOffset + subjectRows.length,
+      itemCount: headerCount + subjectRows.length,
       padding: EdgeInsets.zero,
       gap: 2,
       outerRadius: 24,
       onTap: (i) {
-        if (i <= noticeOffset) return;
-        final subject = subjectRows[i - 1 - noticeOffset];
+        if (showGradeScoreHint && i == gradeHintIndex) {
+          _dismissGradeScoreHint();
+          return;
+        }
+        if (i < headerCount) return;
+        final subject = subjectRows[i - headerCount];
         final link = report.linkForSubject(subject.name);
         if (link != null) _openSubject(report, link);
       },
       itemBuilder: (_, i) {
         if (i == 0) return _buildHero(report);
-        if (showEnhancementNotice && i == 1) {
-          return _buildEnhancementNotice(score);
+        var headerIndex = 1;
+        if (showEnhancementNotice) {
+          if (i == headerIndex) return _buildEnhancementNotice(score);
+          headerIndex++;
         }
-        final subject = subjectRows[i - 1 - noticeOffset];
+        if (showGradeScoreHint) {
+          if (i == headerIndex) return _buildGradeScoreHint();
+          headerIndex++;
+        }
+        final subject = subjectRows[i - headerCount];
         return _buildSubjectRow(report, score, subject);
       },
     );
@@ -377,10 +393,20 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
     SubjectScore subject,
   ) {
     final link = report.linkForSubject(subject.name);
+    final useGradeScore =
+        EnhancementSettings.instance.isEnabled(
+          EnhancementSettings.gradeScorePrimary,
+        ) &&
+        subject.participated &&
+        subject.gradeScore != null;
     return _scoreItem(
       subject.name,
-      subject.participated ? subject.score : null,
+      useGradeScore
+          ? subject.gradeScore
+          : (subject.participated ? subject.score : null),
       subject.participated ? subject.fullScore : null,
+      scoreCaption: useGradeScore ? '等级分' : null,
+      rawScore: useGradeScore ? subject.score : null,
       showChevron: link != null,
       // 平台入口参数里的层次在多科目考试中统一是总分层次，只有报告里
       // 没有任何层次分组时才回退到它，避免给缺考 / 未分组科目标错层次。
@@ -392,6 +418,12 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
       averageScore: score.averageScores?.valueFor(subject.name),
       classRank: score.classRanks?.valueFor(subject.name),
       gradeRank: score.gradeRanks?.valueFor(subject.name),
+      classSize: report.classSize,
+      gradeSize: report.gradeSize,
+      grade: subject.grade,
+      gradeScore: useGradeScore ? null : subject.gradeScore,
+      teachingClassRank: subject.teachingClassRank,
+      teachingClassSize: subject.teachingClassSize,
       absent: !subject.participated,
       tags: _subjectTags(score, subject),
     );
@@ -493,6 +525,48 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
     );
   }
 
+  bool _shouldShowGradeScoreHint(ScoreReport score) {
+    return EnhancementSettings.instance.shouldShowNotice(
+      EnhancementSettings.gradeScorePrimary,
+      hasEffect: score.hasGradeScores,
+      scope: widget.testId,
+    );
+  }
+
+  void _dismissGradeScoreHint() {
+    EnhancementSettings.instance.dismissNoticeOnce(
+      EnhancementSettings.gradeScorePrimary,
+      scope: widget.testId,
+    );
+  }
+
+  /// 嵌在分段列表里的提示：保留强调底色，但圆角跟随列表内侧半径，
+  /// 不再像独立卡片一样使用 24px 外圆角。
+  Widget _buildGradeScoreHint() {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final foreground = scheme.onSecondaryContainer;
+    return Container(
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Row(
+        children: [
+          Icon(Icons.auto_awesome, size: 16, color: foreground),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '已按等级分显示成绩，点按关闭提示',
+              style: textTheme.bodySmall?.copyWith(color: foreground),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showSnack(String message, {VoidCallback? onUndo}) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -510,15 +584,31 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
     final textTheme = Theme.of(context).textTheme;
     final score = report.scoreReport;
     final fullScore = _effectiveTotalFullScore(score);
-    final rate = (fullScore ?? 0) > 0 && score.totalScore != null
-        ? score.totalScore! / fullScore!
+    final settings = EnhancementSettings.instance;
+    final useGradeScore =
+        settings.isEnabled(EnhancementSettings.gradeScorePrimary) &&
+        score.hasGradeScores;
+    final gradeTotal = score.gradeScoreTotal;
+    final useGradeTotal =
+        useGradeScore && settings.useGradeScoreTotal && gradeTotal != null;
+    final displayTotal = useGradeTotal ? gradeTotal : score.totalScore;
+    final totalRecomputed =
+        useGradeTotal &&
+        score.totalScore != null &&
+        (gradeTotal - score.totalScore!).abs() > 0.001;
+    final rate = (fullScore ?? 0) > 0 && displayTotal != null
+        ? displayTotal / fullScore!
         : null;
     // 平台提供时才追加：最高分 / 年级平均分 / 班级排名 / 年级排名。
+    // 重算真的改变总分时，最高分 / 平均分仍是平台口径，避免混用直接省略。
     final totalMetrics = _metricSummary(
-      maxScore: score.maxScores?.total,
-      averageScore: score.averageScores?.total,
+      maxScore: totalRecomputed ? null : score.maxScores?.total,
+      averageScore: totalRecomputed ? null : score.averageScores?.total,
       classRank: score.classRanks?.total,
       gradeRank: score.gradeRanks?.total,
+      classSize: report.classSize,
+      gradeSize: report.gradeSize,
+      rawScore: useGradeScore ? score.rawSubjectScoreTotal : null,
     );
 
     return Padding(
@@ -538,7 +628,7 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
                       textBaseline: TextBaseline.alphabetic,
                       children: [
                         Text(
-                          _fmtNum(score.totalScore),
+                          _fmtNum(displayTotal),
                           style: _heroScoreStyle(scheme),
                         ),
                         if (fullScore != null)
@@ -553,7 +643,8 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      rate == null ? '总分' : '总分 · 得分率 ${_pct(rate)}',
+                      '${useGradeTotal ? '赋分总分' : '总分'}'
+                      '${rate == null ? '' : ' · 得分率 ${_pct(rate)}'}',
                       style: textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -588,6 +679,8 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
     String label,
     double? score,
     double? fullScore, {
+    String? scoreCaption,
+    double? rawScore,
     bool showChevron = false,
     bool absent = false,
     String? levelName,
@@ -596,6 +689,12 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
     double? averageScore,
     double? classRank,
     double? gradeRank,
+    int? classSize,
+    int? gradeSize,
+    String? grade,
+    double? gradeScore,
+    int? teachingClassRank,
+    int? teachingClassSize,
     List<_SubjectTag> tags = const [],
   }) {
     final scheme = Theme.of(context).colorScheme;
@@ -605,8 +704,16 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
       averageScore: averageScore,
       classRank: classRank,
       gradeRank: gradeRank,
+      classSize: classSize,
+      gradeSize: gradeSize,
+      teachingClassRank: teachingClassRank,
+      teachingClassSize: teachingClassSize,
+      rawScore: rawScore,
     );
     final level = _subjectLevelLabel(levelName);
+    final gradeLabel =
+        SubjectScore.formatGradeLabel(grade: grade, gradeScore: gradeScore) ??
+        '';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       child: Column(
@@ -622,6 +729,13 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
                   children: [
                     Text(label, style: textTheme.titleSmall),
                     if (level != null) _subjectLevelTag(level),
+                    if (gradeLabel.isNotEmpty)
+                      _subjectToneTag(
+                        gradeLabel,
+                        scheme.tertiaryContainer,
+                        scheme.onTertiaryContainer,
+                        icon: Icons.workspace_premium_outlined,
+                      ),
                     if (criticalLevel != null)
                       _subjectToneTag(
                         '$criticalLevel层次临界',
@@ -655,7 +769,7 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
                   ],
                 ),
               ),
-              _scoreText(score, fullScore),
+              _scoreText(score, fullScore, caption: scoreCaption),
               if (showChevron) ...[
                 const SizedBox(width: 8),
                 Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),
@@ -717,7 +831,7 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
   }
 
   /// 右侧「分数/满分」：分数大号加粗圆角，斜杠与满分小号灰色。
-  Widget _scoreText(double? score, double? fullScore) {
+  Widget _scoreText(double? score, double? fullScore, {String? caption}) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return Row(
@@ -731,6 +845,16 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
             '/${_fmtNum(fullScore)}',
             style: textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
+            ),
+          ),
+        if (caption != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 4),
+            child: Text(
+              caption,
+              style: textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
             ),
           ),
       ],
@@ -757,12 +881,29 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
     double? averageScore,
     double? classRank,
     double? gradeRank,
+    int? classSize,
+    int? gradeSize,
+    int? teachingClassRank,
+    int? teachingClassSize,
+    double? rawScore,
   }) {
+    // 教学班与行政班经常是同一个班（例如「物化生8班」就是本班），
+    // 此时排名和人数完全相同，再展示一遍「教学班」只会重复。
+    final teachingRankDuplicated =
+        teachingClassRank != null &&
+        classRank != null &&
+        (classRank - teachingClassRank).abs() < 0.001 &&
+        teachingClassSize == classSize;
     final parts = <String>[
+      if (rawScore != null) '卷面 ${_fmtNum(rawScore)}',
       if (maxScore != null) '最高 ${_fmtNum(maxScore)}',
       if (averageScore != null) '平均 ${_fmtNum(averageScore)}',
-      if (classRank != null) '班排 ${_fmtNum(classRank)}',
-      if (gradeRank != null) '年排 ${_fmtNum(gradeRank)}',
+      if (classRank != null)
+        '班排 ${_fmtNum(classRank)}${classSize == null ? '' : '/$classSize'}',
+      if (gradeRank != null)
+        '年排 ${_fmtNum(gradeRank)}${gradeSize == null ? '' : '/$gradeSize'}',
+      if (teachingClassRank != null && !teachingRankDuplicated)
+        '教学班 $teachingClassRank${teachingClassSize == null ? '' : '/$teachingClassSize'}',
     ];
     return parts.isEmpty ? null : parts.join(' · ');
   }
@@ -790,6 +931,7 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
         (report.weakSubjects ?? '').isNotEmpty ||
         (report.balanceComment ?? '').isNotEmpty ||
         (report.weakSubjectComment ?? '').isNotEmpty ||
+        (report.progressComment ?? '').isNotEmpty ||
         (report.rankText ?? '').isNotEmpty ||
         report.subjectCriticalLevels.isNotEmpty;
   }
@@ -816,6 +958,10 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
     final compare = _cleanComment(report.weakSubjectComment);
     if (compare.isNotEmpty) {
       comments.add(_commentLine(Icons.groups_outlined, compare));
+    }
+    final progress = _cleanComment(report.progressComment);
+    if (progress.isNotEmpty) {
+      comments.add(_commentLine(Icons.trending_up, progress));
     }
     if (report.levelSubjects.isEmpty) {
       final position = _cleanComment(report.positionText);

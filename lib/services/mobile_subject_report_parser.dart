@@ -306,10 +306,8 @@ class MobileSubjectReportParser {
 
       // 移动版模板会给班级等数字 ID 加千分位（如「2,993」），
       // 直接回传会导致答卷图片接口找不到该班级，必须还原成纯数字。
-      String id(String name) => (value(name) ?? '').replaceAll(
-        RegExp(r'[,\s]+'),
-        '',
-      );
+      String id(String name) =>
+          (value(name) ?? '').replaceAll(RegExp(r'[,\s]+'), '');
 
       final paperId = id('paperId');
       if (paperId.isEmpty) continue;

@@ -156,12 +156,27 @@ class Parsers {
     final fullCells = grid.rows['满分'] ?? const <String>[];
     final scoreCells =
         grid.rows['你的成绩'] ?? grid.rows['我的成绩'] ?? const <String>[];
+    final gradeCells = grid.rows['科目等级'] ?? const <String>[];
+    final gradeScoreCells = grid.rows['等级分'] ?? const <String>[];
     final fullValues = fullCells.length > 1
         ? fullCells.sublist(1)
         : const <String>[];
     final scoreValues = scoreCells.length > 1
         ? scoreCells.sublist(1)
         : const <String>[];
+    final gradeValues = gradeCells.length > 1
+        ? gradeCells.sublist(1)
+        : const <String>[];
+    final gradeScoreValues = gradeScoreCells.length > 1
+        ? gradeScoreCells.sublist(1)
+        : const <String>[];
+
+    // 教学班排名不在成绩单网格里，而是单独的「教学班排名」说明块。
+    final teachingRanks = _parseTeachingClassRanks(doc, allSubjectNames);
+    final teachingByKey = <String, _TeachingClassRank>{};
+    for (final entry in teachingRanks.entries) {
+      teachingByKey[normalizeSubjectName(entry.key)] = entry.value;
+    }
 
     final subjects = <SubjectScore>[];
     for (final rawName in allSubjectNames) {
@@ -186,12 +201,22 @@ class Parsers {
       // 没有成绩单元格视为缺考；平台补 0 分时，再用科目入口判断。
       final participated =
           score != null && (linksByName.isEmpty || hasLink || score > 0);
+      final teaching = teachingByKey[key];
       subjects.add(
         SubjectScore(
           name: name,
           fullScore: fullScore,
           score: score ?? 0,
           participated: participated,
+          grade: gridIndex == null
+              ? null
+              : _gradeAt(gradeValues, gridIndex + 1),
+          gradeScore: gridIndex == null
+              ? null
+              : _numAtOrNull(gradeScoreValues, gridIndex + 1),
+          teachingClassName: teaching?.className,
+          teachingClassSize: teaching?.size,
+          teachingClassRank: teaching?.rank,
         ),
       );
     }
@@ -260,12 +285,21 @@ class Parsers {
       }
     }
 
+    // 页面上有两段「从左图中可以看出」：前一段与同层次学生横向对比，
+    // 后一段与自己的各科纵向对比（科目进退步）。两者都要保留。
     String? weakSubjectComment;
+    String? progressComment;
     for (final span in doc.querySelectorAll('span.stu_rpt_content')) {
       final t = _clean(span.text);
-      if (t.contains('同层次学生基本持平') || t.contains('从左图中可以看出')) {
+      if (t.isEmpty) continue;
+      if (weakSubjectComment == null &&
+          (t.contains('同层次学生') || t.contains('明显优于') || t.contains('基本持平'))) {
         weakSubjectComment = t;
-        break;
+      } else if (progressComment == null &&
+          (t.contains('相对于你自己的各科') ||
+              t.contains('年级排名较高') ||
+              t.contains('年级排名较低'))) {
+        progressComment = t;
       }
     }
 
@@ -295,6 +329,11 @@ class Parsers {
       }
     }
 
+    // ---- 参加考试人数 / 历次考试对比 ----
+    final classSize = _peopleCount(doc, '班级人数');
+    final gradeSize = _peopleCount(doc, '年级人数');
+    final examComparisons = _parseExamComparisons(doc);
+
     // ---- 图表图片（预留入口） ----
     final chartImages = <String>[];
     for (final img in doc.querySelectorAll('img')) {
@@ -314,9 +353,13 @@ class Parsers {
       balanceComment: balance,
       levelDescription: levelDescription,
       weakSubjectComment: weakSubjectComment,
+      progressComment: progressComment,
       rankText: rankText,
       rankDescription: rankDescription,
       peerNote: peerNote,
+      classSize: classSize,
+      gradeSize: gradeSize,
+      examComparisons: examComparisons,
       subjects: subjectLinks,
       chartImages: chartImages,
     );
@@ -795,6 +838,148 @@ class Parsers {
     return row.children.map((cell) => _clean(cell.text)).toList();
   }
 
+  /// 读取成绩单某一行的文本值；「-」等占位符视为缺失。
+  static String? _gradeAt(List<String> values, int index) {
+    if (index < 0 || index >= values.length) return null;
+    final text = _clean(values[index]);
+    if (text.isEmpty || text == '-' || text == '—') return null;
+    return text;
+  }
+
+  /// 读取「班级人数：39」「年级人数：820」这类说明中的数字。
+  static int? _peopleCount(Document doc, String label) {
+    final pattern = RegExp('${RegExp.escape(label)}[：:]\\s*(\\d+)');
+    for (final span in doc.querySelectorAll('span.paragraph_1')) {
+      final match = pattern.firstMatch(_clean(span.text));
+      if (match != null) return int.tryParse(match.group(1)!);
+    }
+    for (final element in doc.querySelectorAll('div, td')) {
+      final match = pattern.firstMatch(_clean(element.text));
+      if (match != null) return int.tryParse(match.group(1)!);
+    }
+    return null;
+  }
+
+  /// 解析「教学班排名」说明块。
+  ///
+  /// 平台格式：
+  /// `教学班排名 生物 物化生8班（39人）: 第11名 化学 ...`
+  /// 这里只在已知科目名后匹配，避免把「教学班排名」本身当成科目。
+  static Map<String, _TeachingClassRank> _parseTeachingClassRanks(
+    Document doc,
+    List<String> subjects,
+  ) {
+    var text = '';
+    for (final span in doc.querySelectorAll('span.paragraph_1')) {
+      final value = _clean(span.text);
+      if (value.contains('教学班排名')) {
+        text = value;
+        break;
+      }
+    }
+    if (text.isEmpty) return const {};
+
+    final result = <String, _TeachingClassRank>{};
+    for (final rawSubject in subjects) {
+      final subject = rawSubject.trim();
+      if (subject.isEmpty) continue;
+      final escaped = RegExp.escape(subject);
+      final withSize = RegExp(
+        '$escaped\\s*(.+?)[（(](\\d+)人[）)]\\s*[:：]\\s*第\\s*(\\d+)\\s*名',
+      ).firstMatch(text);
+      if (withSize != null) {
+        result[subject] = _TeachingClassRank(
+          className: withSize.group(1)?.trim(),
+          size: int.tryParse(withSize.group(2)!),
+          rank: int.tryParse(withSize.group(3)!),
+        );
+        continue;
+      }
+      final withoutSize = RegExp(
+        '$escaped\\s*(.+?)\\s*[:：]\\s*第\\s*(\\d+)\\s*名',
+      ).firstMatch(text);
+      if (withoutSize != null) {
+        result[subject] = _TeachingClassRank(
+          className: withoutSize.group(1)?.trim(),
+          rank: int.tryParse(withoutSize.group(2)!),
+        );
+      }
+    }
+    return result;
+  }
+
+  /// 解析「历次考试对比」表格。
+  static List<ExamComparison> _parseExamComparisons(Document doc) {
+    Element? table;
+    for (final candidate in doc.querySelectorAll('table')) {
+      final text = _clean(candidate.text);
+      if (text.contains('总分上线') &&
+          text.contains('年级排名') &&
+          text.contains('考试')) {
+        table = candidate;
+        break;
+      }
+    }
+    if (table == null) return const [];
+
+    final rows = table.querySelectorAll('tr');
+    if (rows.length < 3) return const [];
+
+    List<String> cellsOf(Element row) => row
+        .querySelectorAll('td, th')
+        .map((cell) => _clean(cell.text))
+        .toList();
+
+    // 表头分两行：第一行是「考试 / 总分上线 / 年级排名」，第二行才是
+    // 「总分 / 语文 / 数学……」；不同模板的行数可能变化，按内容定位。
+    var headerIndex = 1;
+    for (var i = 0; i < rows.length - 1; i++) {
+      final cells = cellsOf(rows[i]);
+      if (cells.contains('总分') && cells.any((cell) => cell.contains('语文'))) {
+        headerIndex = i;
+        break;
+      }
+    }
+    final headers = cellsOf(rows[headerIndex]);
+    final comparisons = <ExamComparison>[];
+    for (final row in rows.skip(headerIndex + 1)) {
+      final cells = cellsOf(row);
+      if (cells.length < 3) continue;
+      final examName = cells[0].trim();
+      if (examName.isEmpty || examName == '考试') continue;
+
+      int? totalRank;
+      final subjectRanks = <String, int>{};
+      for (var i = 0; i < headers.length; i++) {
+        final rank = _intAtOrNull(cells, i + 2);
+        final subject = headers[i].trim();
+        if (rank == null || subject.isEmpty) continue;
+        if (subject == '总分') {
+          totalRank = rank;
+        } else {
+          subjectRanks[subject] = rank;
+        }
+      }
+
+      final line = cells.length > 1 ? cells[1].trim() : '';
+      final totalLine = line.isEmpty || line == '-' || line == '—'
+          ? null
+          : line;
+      if (totalRank == null && subjectRanks.isEmpty && totalLine == null) {
+        continue;
+      }
+      comparisons.add(
+        ExamComparison(
+          examName: examName,
+          totalLine: totalLine,
+          totalRank: totalRank,
+          subjectRanks: subjectRanks,
+        ),
+      );
+    }
+    return comparisons;
+  }
+
   /// 将「最高分 / 平均分 / 排名」行转换为 [ScoreMetricRow]。
   static ScoreMetricRow? _metricFromCells(
     List<String>? cells,
@@ -822,6 +1007,15 @@ class Parsers {
     final text = values[index].replaceAll(',', '').trim();
     if (text.isEmpty) return null;
     return double.tryParse(text);
+  }
+
+  /// 读取排名等整数值；兼容「第 11 名」这类文本。
+  static int? _intAtOrNull(List<String> values, int index) {
+    if (index < 0 || index >= values.length) return null;
+    final text = values[index].replaceAll(',', '').trim();
+    if (text.isEmpty) return null;
+    final match = RegExp(r'\d+').firstMatch(text);
+    return match == null ? null : int.tryParse(match.group(0)!);
   }
 
   /// 解析「99.60%」这类得分率文本；兼容没有百分号的小数。
@@ -959,4 +1153,13 @@ class Parsers {
     if (buf.isNotEmpty) args.add(buf.toString().trim());
     return args;
   }
+}
+
+/// 「教学班排名」说明块中的一条记录。
+class _TeachingClassRank {
+  const _TeachingClassRank({this.className, this.size, this.rank});
+
+  final String? className;
+  final int? size;
+  final int? rank;
 }

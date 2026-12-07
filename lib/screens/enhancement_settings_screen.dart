@@ -80,42 +80,80 @@ class EnhancementSettingsScreen extends StatelessWidget {
                   itemBuilder: (_, i) {
                     final feature = EnhancementSettings.features[i];
                     final enabled = settings.isEnabled(feature);
-                    return SwitchListTile(
-                      value: enabled,
-                      onChanged: (value) {
-                        settings.setEnabled(feature, enabled: value);
-                      },
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 6,
-                      ),
-                      secondary: Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: enabled
-                              ? scheme.secondaryContainer
-                              : scheme.surfaceContainerHighest,
+                    return Column(
+                      children: [
+                        SwitchListTile(
+                          value: enabled,
+                          onChanged: (value) {
+                            settings.setEnabled(feature, enabled: value);
+                          },
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 6,
+                          ),
+                          secondary: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: enabled
+                                  ? scheme.secondaryContainer
+                                  : scheme.surfaceContainerHighest,
+                            ),
+                            child: Icon(
+                              enabled
+                                  ? Icons.auto_awesome
+                                  : Icons.auto_awesome_outlined,
+                              size: 20,
+                              color: enabled
+                                  ? scheme.onSecondaryContainer
+                                  : scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          title: Text(feature.title),
+                          subtitle: Text(
+                            feature.description,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              height: 1.45,
+                            ),
+                          ),
                         ),
-                        child: Icon(
-                          enabled
-                              ? Icons.auto_awesome
-                              : Icons.auto_awesome_outlined,
-                          size: 20,
-                          color: enabled
-                              ? scheme.onSecondaryContainer
-                              : scheme.onSurfaceVariant,
-                        ),
-                      ),
-                      title: Text(feature.title),
-                      subtitle: Text(
-                        feature.description,
-                        style: textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          height: 1.45,
-                        ),
-                      ),
+                        if (feature ==
+                            EnhancementSettings.gradeScorePrimary) ...[
+                          Divider(
+                            height: 1,
+                            indent: 72,
+                            endIndent: 16,
+                            color: scheme.outlineVariant,
+                          ),
+                          SwitchListTile(
+                            value: settings.useGradeScoreTotal,
+                            onChanged: enabled
+                                ? (value) =>
+                                      settings.setUseGradeScoreTotal(value)
+                                : null,
+                            contentPadding: const EdgeInsets.fromLTRB(
+                              72,
+                              0,
+                              16,
+                              4,
+                            ),
+                            title: Text(
+                              '总分也按等级分重算',
+                              style: textTheme.titleSmall,
+                            ),
+                            subtitle: Text(
+                              '有等级分的科目使用等级分，其余科目使用卷面分；'
+                              '关闭后总分和排名保持平台卷面口径。',
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                height: 1.45,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     );
                   },
                 ),

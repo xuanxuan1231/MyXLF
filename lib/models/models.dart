@@ -309,6 +309,11 @@ class SubjectScore {
     required this.fullScore,
     required this.score,
     this.participated = true,
+    this.grade,
+    this.gradeScore,
+    this.teachingClassName,
+    this.teachingClassSize,
+    this.teachingClassRank,
   });
 
   final String name;
@@ -321,6 +326,43 @@ class SubjectScore {
   /// 未参加的科目通常没有成绩（或在平台仍有默认 0 分），因此不能把它的
   /// 满分计入「实际满分总分」。
   final bool participated;
+
+  /// 科目等级（如「A4」「B1」）；平台未提供时为 null。
+  ///
+  /// 这与总分报告里「N层次科目」的层次不是同一套评价：等级来自成绩单的
+  /// 「科目等级」行，层次来自综述里的年级百分位分组。
+  final String? grade;
+
+  /// 等级分（赋分成绩），平台未提供时为 null。
+  final double? gradeScore;
+
+  /// 教学班名称，例如「物化生8班」。
+  final String? teachingClassName;
+
+  /// 教学班人数，平台未提供时为 null。
+  final int? teachingClassSize;
+
+  /// 教学班排名，平台未提供时为 null。
+  final int? teachingClassRank;
+
+  /// 等级与等级分的展示文本，例如「B1 · 等级分 85」。
+  ///
+  /// 只有等级时显示「等级 B1」，只有等级分时显示「等级分 85」。
+  String? get gradeLabel =>
+      formatGradeLabel(grade: grade, gradeScore: gradeScore);
+
+  /// 将科目等级与等级分组合成展示文本；两者都没有时返回 null。
+  static String? formatGradeLabel({String? grade, double? gradeScore}) {
+    if (grade == null && gradeScore == null) return null;
+    if (grade == null) return '等级分 ${_formatGradeScore(gradeScore!)}';
+    if (gradeScore == null) return '等级 $grade';
+    return '$grade · 等级分 ${_formatGradeScore(gradeScore)}';
+  }
+
+  static String _formatGradeScore(double value) =>
+      value == value.roundToDouble()
+      ? value.toInt().toString()
+      : value.toString();
 
   /// 失分（满分 - 得分），负分按 0 计。
   double get lostScore =>
@@ -405,6 +447,38 @@ class ScoreReport {
 
   /// 实际参加考试的科目数。
   int get participatedSubjectCount => participatedSubjects.length;
+
+  /// 是否有科目提供了等级分（赋分）。
+  bool get hasGradeScores =>
+      participatedSubjects.any((subject) => subject.gradeScore != null);
+
+  /// 按等级分口径计算的总分。
+  ///
+  /// 有等级分的科目使用等级分，其余科目使用卷面分。平台没有提供任何
+  /// 等级分时返回 null，调用方应回退到 [totalScore]。
+  double? get gradeScoreTotal {
+    if (!hasGradeScores) return null;
+    var total = 0.0;
+    for (final subject in participatedSubjects) {
+      total += subject.gradeScore ?? subject.score;
+    }
+    return total;
+  }
+
+  /// 各科卷面分之和。
+  ///
+  /// 平台总分可能已经包含等级分，无法直接反推卷面总分；需要展示卷面
+  /// 口径时用这个值。没有科目成绩时返回 null。
+  double? get rawSubjectScoreTotal {
+    if (subjects.isEmpty) return null;
+    var total = 0.0;
+    var any = false;
+    for (final subject in participatedSubjects) {
+      total += subject.score;
+      any = true;
+    }
+    return any ? total : null;
+  }
 
   /// 按科目名查找成绩；忽略空白与全角括号差异。
   SubjectScore? subjectForName(String name) {
@@ -530,9 +604,13 @@ class TotalReport {
     this.balanceComment,
     this.levelDescription,
     this.weakSubjectComment,
+    this.progressComment,
     this.rankText,
     this.rankDescription,
     this.peerNote,
+    this.classSize,
+    this.gradeSize,
+    this.examComparisons = const [],
     required this.subjects,
     this.chartImages = const [],
   });
@@ -558,8 +636,11 @@ class TotalReport {
   /// 层次说明。
   final String? levelDescription;
 
-  /// 优势弱势科目区段文字。
+  /// 优势弱势科目区段文字（与同层次学生对比）。
   final String? weakSubjectComment;
+
+  /// 「科目进退步」区段文字（与你自己的各科对比）。
+  final String? progressComment;
 
   /// 「你在年级中的位置」文本。
   final String? rankText;
@@ -569,6 +650,15 @@ class TotalReport {
 
   /// 「同层次学生」口径说明。
   final String? peerNote;
+
+  /// 参加本次考试的班级人数，平台未提供时为 null。
+  final int? classSize;
+
+  /// 参加本次考试的年级人数，平台未提供时为 null。
+  final int? gradeSize;
+
+  /// 报告页「历次考试对比」表格中的考试记录。
+  final List<ExamComparison> examComparisons;
 
   /// 各科目入口。
   final List<SubjectLink> subjects;
@@ -723,6 +813,28 @@ class TotalReport {
         if (entry.value == level) entry.key,
     ];
   }
+}
+
+/// 总分报告「历次考试对比」表格中的一行。
+class ExamComparison {
+  const ExamComparison({
+    required this.examName,
+    this.totalLine,
+    this.totalRank,
+    this.subjectRanks = const {},
+  });
+
+  /// 考试名称，例如「高三上期中」。
+  final String examName;
+
+  /// 总分上线情况；平台未提供或为空时为 null。
+  final String? totalLine;
+
+  /// 总分年级排名。
+  final int? totalRank;
+
+  /// 各科目年级排名（科目名 → 排名）。
+  final Map<String, int> subjectRanks;
 }
 
 /// 「N层次科目」分组及其临界提示。
