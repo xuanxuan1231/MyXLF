@@ -41,10 +41,11 @@ void main() {
       canUnlock: true,
     );
     XlfTelemetry.lockRetry(source: 'manual');
-    XlfTelemetry.unlockStarted();
-    XlfTelemetry.unlockSucceeded(durationMs: 300);
-    XlfTelemetry.unlockViaPassword(durationMs: 500);
+    XlfTelemetry.unlockStarted(source: 'manual');
+    XlfTelemetry.unlockSucceeded(source: 'manual', durationMs: 300);
+    XlfTelemetry.unlockViaPassword(source: 'manual', durationMs: 500);
     XlfTelemetry.unlockFailed(
+      source: 'manual',
       durationMs: 200,
       reason: 'invalid_credentials',
       errorType: 'XlfAuthException',
@@ -73,7 +74,7 @@ void main() {
       'has_auto_unlock': true,
       'can_unlock': true,
     });
-    expect(events[5].$2, {'duration_ms': 300});
+    expect(events[5].$2, {'source': 'manual', 'duration_ms': 300});
   });
 
   test('学籍选择、增强功能与开发者选项都有埋点', () async {
@@ -101,8 +102,12 @@ void main() {
       enabled: false,
     );
     XlfTelemetry.gradeScoreTotalToggled(enabled: false);
-    XlfTelemetry.gradeScoreHintDismissed();
-    XlfTelemetry.developerOptionsUnlocked(alreadyEnabled: false);
+    XlfTelemetry.enhancementNoticeDismissed(
+      feature: 'grade_score_primary',
+      permanent: true,
+    );
+    XlfTelemetry.developerOptionsUnlocked();
+    XlfTelemetry.developerOptionsOpened();
     XlfTelemetry.developerOptionsDisabled();
     XlfTelemetry.htmlReportImported(
       source: 'file',
@@ -117,7 +122,7 @@ void main() {
 
     await Future<void>.delayed(Duration.zero);
 
-    expect(events, hasLength(11));
+    expect(events, hasLength(12));
     expect(events.map((event) => event.$1), [
       'Xlf Identity Selection Required',
       'Xlf Identity Selected',
@@ -125,8 +130,9 @@ void main() {
       'Xlf Identity Mismatch',
       'Xlf Enhancement Toggled',
       'Xlf Grade Score Total Toggled',
-      'Xlf Grade Score Hint Dismissed',
+      'Xlf Enhancement Notice Dismissed',
       'Xlf Developer Options Unlocked',
+      'Xlf Developer Options Opened',
       'Xlf Developer Options Disabled',
       'Xlf Html Report Imported',
       'Xlf Html Report Import Failed',
@@ -137,7 +143,11 @@ void main() {
       'preferred_missing': true,
       'forced': true,
     });
-    expect(events[9].$2, {
+    expect(events[6].$2, {
+      'feature': 'grade_score_primary',
+      'permanent': true,
+    });
+    expect(events[10].$2, {
       'source': 'file',
       'kind': 'totalReport',
       'bytes': 4096,
@@ -147,24 +157,42 @@ void main() {
 
   test('失败原因映射为稳定且不含个人信息的标签', () {
     expect(
-      XlfTelemetry.failureReason(
+      loginFailureReason(
         const XlfAccountLockedException(kAccountLockedMessage),
       ),
       'account_locked',
     );
     expect(
-      XlfTelemetry.failureReason(const XlfAuthException('解锁码不正确')),
+      loginFailureReason(const XlfAuthException('解锁码不正确')),
       'invalid_credentials',
     );
     expect(
-      XlfTelemetry.failureReason(const XlfNetworkException('timeout')),
+      loginFailureReason(const XlfNetworkException('timeout')),
       'network',
     );
-    expect(XlfTelemetry.failureReason(StateError('boom')), 'unknown');
+    expect(loginFailureReason(StateError('boom')), 'unknown');
     expect(
       XlfTelemetry.errorType(const XlfAuthException('x')),
       'XlfAuthException',
     );
+  });
+
+  test('解锁失败原因把解锁码错误与登录失败分开归类', () {
+    expect(
+      XlfTelemetry.unlockFailureReason(
+        const XlfAccountLockedException(kAccountLockedMessage),
+      ),
+      'account_locked',
+    );
+    expect(
+      XlfTelemetry.unlockFailureReason(const XlfAuthException('解锁码不正确')),
+      'invalid_code',
+    );
+    expect(
+      XlfTelemetry.unlockFailureReason(const XlfNetworkException('timeout')),
+      'network',
+    );
+    expect(XlfTelemetry.unlockFailureReason(StateError('boom')), 'unknown');
   });
 
   test('遥测属性不包含账号、姓名、成绩或 HTML 内容', () async {
