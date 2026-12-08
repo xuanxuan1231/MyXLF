@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
 
 import '../services/xlf_client.dart';
+import '../services/xlf_telemetry.dart';
 
 /// 同一星立方账号命中了多个学籍时，让用户选择本次要登录的一个。
 ///
@@ -87,4 +88,40 @@ Future<XlfLoginCandidate?> showXlfLoginChoiceDialog(
       ],
     ),
   );
+}
+
+/// 展示学籍选择框，并统一上报「已选择 / 已取消」遥测。
+///
+/// 所有需要处理 [XlfAccountSelectionRequiredException] 的入口都应使用它，
+/// 避免新增入口时只上报了 client 的 `identitySelectionRequired`、却漏掉结果。
+Future<XlfLoginCandidate?> showXlfIdentitySelection(
+  BuildContext context,
+  XlfAccountSelectionRequiredException error, {
+  required String source,
+  required bool forced,
+  String? title,
+  String? message,
+}) async {
+  final chosen = await showXlfLoginChoiceDialog(
+    context,
+    candidates: error.candidates,
+    title: title ?? '选择要登录的账号',
+    message: message ?? '这个用户名和密码对应多个学籍，请选择要使用的一个：',
+  );
+  if (chosen == null) {
+    XlfTelemetry.identitySelectionCancelled(
+      source: source,
+      candidateCount: error.candidates.length,
+      preferredMissing: error.preferredUserIdMissing,
+      forced: forced,
+    );
+  } else {
+    XlfTelemetry.identitySelected(
+      source: source,
+      candidateCount: error.candidates.length,
+      preferredMissing: error.preferredUserIdMissing,
+      forced: forced,
+    );
+  }
+  return chosen;
 }

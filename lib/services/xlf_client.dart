@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -14,8 +13,8 @@ import 'aes_crypto.dart';
 import 'app_log.dart';
 import 'dio_platform.dart';
 import 'parsers.dart';
-import 'telemetry.dart';
 import 'xlf_exceptions.dart';
+import 'xlf_telemetry.dart';
 
 export 'xlf_exceptions.dart';
 
@@ -480,10 +479,16 @@ class XlfClient {
   /// 解锁码只参与本次请求：不写入账号档案、安全存储、日志或遥测。
   ///
   /// 成功返回 true；解锁码错误 / 已失效等失败会抛出 [XlfException]。
-  Future<bool> unlockAccount(String username, String unlockCode) {
+  ///
+  /// [source] 只用于统计（事件属性），不影响解锁行为。
+  Future<bool> unlockAccount(
+    String username,
+    String unlockCode, {
+    LoginSource source = LoginSource.manual,
+  }) {
     final generation = _sessionGeneration;
     final future = _loginQueue.then(
-      (_) => _doUnlockAccount(username, unlockCode, generation),
+      (_) => _doUnlockAccount(username, unlockCode, generation, source),
     );
     _loginQueue = future.then<void>((_) {}, onError: (_) {});
     return future;
@@ -493,6 +498,7 @@ class XlfClient {
     String username,
     String unlockCode,
     int generation,
+    LoginSource source,
   ) async {
     if (generation != _sessionGeneration) {
       throw const XlfSessionExpiredException();
@@ -508,6 +514,8 @@ class XlfClient {
 
     // 解锁不应该打断当前已登录的账号：请求结束后恢复原会话 Cookie。
     final previousCookies = await _snapshotCookies();
+    final startedAt = DateTime.now();
+    XlfTelemetry.unlockStarted(source: source.value);
     try {
       // 平台允许把解锁码填在密码框里：用解锁码代替密码查询学籍，
       // 成功时会解除锁定并返回一个空的 type=0 结果。
@@ -536,6 +544,10 @@ class XlfClient {
         _lockedMessage = null;
       }
       AppLog.instance.info('账号解锁成功');
+      XlfTelemetry.unlockSucceeded(
+        source: source.value,
+        durationMs: DateTime.now().difference(startedAt).inMilliseconds,
+      );
       return true;
     } catch (e) {
       if (e is XlfAccountLockedException) {
@@ -545,6 +557,15 @@ class XlfClient {
         '账号解锁失败',
         attributes: {'type': e.runtimeType.toString()},
       );
+      // 登出导致的作废不是解锁失败，不计入失败率。
+      if (e is! XlfSessionExpiredException) {
+        XlfTelemetry.unlockFailed(
+          source: source.value,
+          durationMs: DateTime.now().difference(startedAt).inMilliseconds,
+          reason: XlfTelemetry.unlockFailureReason(e),
+          errorType: XlfTelemetry.errorType(e),
+        );
+      }
       rethrow;
     } finally {
       if (generation == _sessionGeneration) {
@@ -577,6 +598,10 @@ class XlfClient {
   /// [forceIdentitySelection] 用于升级迁移：即使档案已经保存了用户 ID，
   /// 也忽略它，只要平台返回多个学籍就要求用户确认一次（修复旧版本写错
   /// 学籍的档案）。它不会改变密码校验或登录表单的提交方式。
+  ///
+  /// [expectedUserId] 用于自动流程：登录成功后若平台返回的 `userId` 与档案
+  /// 保存的不一致，抛出 [XlfIdentityMismatchException]，避免把另一个学生的
+  /// 身份写回档案。它与 [forceIdentitySelection] 互斥，强制确认学籍时忽略。
   Future<LoginResult> login(
     String username,
     String password, {
@@ -584,6 +609,7 @@ class XlfClient {
     XlfLoginCandidate? selection,
     String? preferredUserId,
     String? preferredSchoolId,
+    String? expectedUserId,
     bool forceIdentitySelection = false,
   }) {
     // 在入队时记录会话代数：排队期间若发生登出，本次登录必须作废。
@@ -597,6 +623,7 @@ class XlfClient {
         selection: selection,
         preferredUserId: preferredUserId,
         preferredSchoolId: preferredSchoolId,
+        expectedUserId: expectedUserId,
         forceIdentitySelection: forceIdentitySelection,
       ),
     );
@@ -612,6 +639,7 @@ class XlfClient {
     XlfLoginCandidate? selection,
     String? preferredUserId,
     String? preferredSchoolId,
+    String? expectedUserId,
     bool forceIdentitySelection = false,
   }) async {
     // 入队后已被登出：直接放弃，不触碰当前会话。
@@ -675,6 +703,8 @@ class XlfClient {
         selection: selection,
         preferredUserId: forceIdentitySelection ? null : preferredUserId,
         preferredSchoolId: forceIdentitySelection ? null : preferredSchoolId,
+        source: source,
+        forced: forceIdentitySelection,
       );
       final schoolId = chosen.schoolId;
       final classId = chosen.classId;
@@ -743,6 +773,24 @@ class XlfClient {
         throw const XlfSessionExpiredException();
       }
 
+      // 自动流程要求回到档案保存的学籍：凭据有效但平台返回了另一个学生时，
+      // 绝不能把对方的数据写进档案，也不应记成一次成功登录。
+      final expectedId = forceIdentitySelection
+          ? ''
+          : (expectedUserId?.trim() ?? '');
+      final actualId = userId.trim();
+      if (expectedId.isNotEmpty &&
+          actualId.isNotEmpty &&
+          expectedId != actualId) {
+        // 平台已确认密码有效、账号未锁定，本次失败只关乎身份：
+        // 清掉旧的锁定 / 密码失效标记，避免后续请求继续走锁定提示。
+        _lockedUsername = null;
+        _lockedMessage = null;
+        _credentialsRejected = false;
+        XlfTelemetry.identityMismatch(source: source.value);
+        throw const XlfIdentityMismatchException();
+      }
+
       _username = username;
       _password = password;
       _schoolId = schoolId;
@@ -764,16 +812,11 @@ class XlfClient {
         },
       );
       // 日志留给工单排查，事件用于统计登录成功率与耗时；两者都保留。
-      unawaited(
-        TelemetryService.instance.capture(
-          'Login Succeeded',
-          properties: {
-            'source': source.value,
-            'duration_ms': durationMs,
-            'has_school': schoolName.isNotEmpty,
-            'has_class': className.isNotEmpty,
-          },
-        ),
+      XlfTelemetry.loginSucceeded(
+        source: source.value,
+        durationMs: durationMs,
+        hasSchool: schoolName.isNotEmpty,
+        hasClass: className.isNotEmpty,
       );
 
       return LoginResult(
@@ -787,11 +830,25 @@ class XlfClient {
       // 登录失败：回滚会话 Cookie，当前账号不受影响。
       // 若期间已登出，则不能回滚（那会把刚清掉的会话又恢复出来）。
       final durationMs = DateTime.now().difference(startedAt).inMilliseconds;
-      // 需要用户选择学籍、或用密码框解锁成功，都不是登录失败：
-      // 不写「登录失败」日志，也不计入失败率。
+      // 需要用户选择学籍、用密码框解锁成功、或平台返回了另一个学生，
+      // 都不是登录失败：不写「登录失败」日志，也不计入失败率。
       final needsSelection = e is XlfAccountSelectionRequiredException;
       final unlocked = e is XlfUnlockSucceededException;
-      if (!needsSelection && !unlocked) {
+      final identityMismatch = e is XlfIdentityMismatchException;
+      if (e is XlfAccountLockedException) {
+        XlfTelemetry.accountLocked(
+          source: source.value,
+          hasAutoUnlock: e.autoUnlockAt != null,
+          canUnlock: username.trim().isNotEmpty,
+        );
+      }
+      if (unlocked) {
+        XlfTelemetry.unlockViaPassword(
+          source: source.value,
+          durationMs: durationMs,
+        );
+      }
+      if (!needsSelection && !unlocked && !identityMismatch) {
         AppLog.instance.log(
           e is XlfAuthException || e is XlfAccountLockedException
               ? AppLogLevel.warn
@@ -804,16 +861,11 @@ class XlfClient {
         );
         // 登出导致的作废不是真正的失败：只留在本机日志，不污染登录失败率。
         if (e is! XlfSessionExpiredException) {
-          unawaited(
-            TelemetryService.instance.capture(
-              'Login Failed',
-              properties: {
-                'source': source.value,
-                'reason': loginFailureReason(e),
-                'error_type': e.runtimeType.toString(),
-                'duration_ms': durationMs,
-              },
-            ),
+          XlfTelemetry.loginFailed(
+            source: source.value,
+            reason: loginFailureReason(e),
+            errorType: e.runtimeType.toString(),
+            durationMs: durationMs,
           );
         }
       }
@@ -834,6 +886,8 @@ class XlfClient {
     XlfLoginCandidate? selection,
     String? preferredUserId,
     String? preferredSchoolId,
+    required LoginSource source,
+    required bool forced,
   }) {
     if (selection != null) {
       final matches = candidates
@@ -864,6 +918,12 @@ class XlfClient {
       if (matches.length == 1) return matches.single;
       // 档案保存的学籍已经不在平台返回结果里（毕业 / 转学 / 旧版本写错）。
       // 不能随便挑另一个，交给界面让用户确认并重新保存身份。
+      XlfTelemetry.identitySelectionRequired(
+        source: source.value,
+        candidateCount: candidates.length,
+        preferredMissing: true,
+        forced: forced,
+      );
       throw XlfAccountSelectionRequiredException(
         candidates,
         preferredUserIdMissing: true,
@@ -871,6 +931,12 @@ class XlfClient {
     }
 
     if (candidates.length > 1) {
+      XlfTelemetry.identitySelectionRequired(
+        source: source.value,
+        candidateCount: candidates.length,
+        preferredMissing: false,
+        forced: forced,
+      );
       throw XlfAccountSelectionRequiredException(candidates);
     }
     return candidates.single;

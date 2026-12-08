@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'xlf_telemetry.dart';
+
 /// 一个增强功能。
 ///
 /// 增强功能用于修正平台展示中的偏差，或补充更实用的统计方式。所有
@@ -113,6 +115,7 @@ class EnhancementSettings extends ChangeNotifier {
   Future<void> setUseGradeScoreTotal(bool value) async {
     _gradeScoreTotal = value;
     notifyListeners();
+    XlfTelemetry.gradeScoreTotalToggled(enabled: value);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_gradeScoreTotalKey, value);
@@ -158,6 +161,7 @@ class EnhancementSettings extends ChangeNotifier {
   }) async {
     _enabled[feature.id] = enabled;
     notifyListeners();
+    XlfTelemetry.enhancementToggled(feature: feature.id, enabled: enabled);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('$_enabledPrefix${feature.id}', enabled);
@@ -170,6 +174,10 @@ class EnhancementSettings extends ChangeNotifier {
   Future<void> hideNoticePermanently(EnhancementFeature feature) async {
     _noticeHidden[feature.id] = true;
     notifyListeners();
+    XlfTelemetry.enhancementNoticeDismissed(
+      feature: feature.id,
+      permanent: true,
+    );
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('$_noticeHiddenPrefix${feature.id}', true);
@@ -183,7 +191,13 @@ class EnhancementSettings extends ChangeNotifier {
   /// [scope] 可以是考试 ID：这样在 A 考试关闭提示不会让 B 考试的修正说明
   /// 一起消失。
   void dismissNoticeOnce(EnhancementFeature feature, {String? scope}) {
-    if (_dismissedOnce.add(_dismissKey(feature, scope))) notifyListeners();
+    if (_dismissedOnce.add(_dismissKey(feature, scope))) {
+      notifyListeners();
+      XlfTelemetry.enhancementNoticeDismissed(
+        feature: feature.id,
+        permanent: false,
+      );
+    }
   }
 
   /// 仅用于测试：清空内存状态。

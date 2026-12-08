@@ -6,6 +6,7 @@ import '../services/account_store.dart';
 import '../services/icourse_client.dart';
 import '../services/icourse_telemetry.dart';
 import '../services/xlf_client.dart';
+import '../services/xlf_telemetry.dart';
 import '../theme/responsive.dart';
 import '../widgets/app_top_bar.dart';
 import '../widgets/beta_notice.dart';
@@ -109,7 +110,6 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       if (account.hasXlfAccount) {
         final needsIdentityConfirmation = !account.xlfIdentityConfirmed;
         LoginResult loginResult;
-        var selectedDuringMigration = false;
         try {
           loginResult = await XlfClient.instance.login(
             account.xlfLoginUsername,
@@ -120,15 +120,19 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
             preferredSchoolId: account.schoolId,
             // 旧版本档案升级后第一次使用：强制确认一次学籍。
             forceIdentitySelection: needsIdentityConfirmation,
+            // 强制确认学籍时，本次登录结果本来就要被用户覆盖，不做身份校验。
+            expectedUserId: needsIdentityConfirmation ? null : account.userId,
           );
         } on XlfAccountSelectionRequiredException catch (e) {
           // 旧档案没有稳定的用户 ID（或保存的 ID 已失效）：让用户确认一次，
           // 选择会写回档案，之后切换 / 自动登录都不再询问。
           closeLoading();
           if (!mounted) return;
-          final chosen = await showXlfLoginChoiceDialog(
+          final chosen = await showXlfIdentitySelection(
             context,
-            candidates: e.candidates,
+            e,
+            source: LoginSource.switchAccount.value,
+            forced: needsIdentityConfirmation,
             title: e.preferredUserIdMissing ? '确认要使用的账号' : '选择要登录的账号',
             message: e.preferredUserIdMissing
                 ? '档案原来的学籍已不在平台返回结果中，请确认要使用哪一个：'
@@ -141,20 +145,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
             source: LoginSource.switchAccount,
             selection: chosen,
           );
-          selectedDuringMigration = true;
-        }
-        result = loginResult;
-        final expectedId = account.userId?.trim() ?? '';
-        final actualId = result.userId.trim();
-        if (!selectedDuringMigration &&
-            !needsIdentityConfirmation &&
-            expectedId.isNotEmpty &&
-            actualId.isNotEmpty &&
-            expectedId != actualId) {
+        } on XlfIdentityMismatchException {
           // 凭据没有变化但平台返回了另一个学生：绝不能把对方的数据写进本档案。
           await XlfClient.instance.clearSession();
           throw const XlfException('登录到的星立方账号与档案不一致，请重新绑定该账号');
         }
+        result = loginResult;
         fresh = account.copyWith(
           schoolName: result.schoolName,
           className: result.className,
@@ -222,8 +218,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         autoUnlockAt: e.autoUnlockAt,
         lockDuration: e.lockDuration,
         username: account.xlfLoginUsername,
+        source: LoginSource.switchAccount,
       );
       if (!mounted || action == AccountLockedAction.dismissed) return;
+      if (action == AccountLockedAction.retry) {
+        XlfTelemetry.lockRetry(source: LoginSource.switchAccount.value);
+      }
       // 解锁 / 到点后重新走一次切换流程。
       await _switchTo(account);
     } catch (e) {

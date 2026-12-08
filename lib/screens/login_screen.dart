@@ -7,6 +7,7 @@ import '../services/account_store.dart';
 import '../services/icourse_client.dart';
 import '../services/profile_login.dart';
 import '../services/xlf_client.dart';
+import '../services/xlf_telemetry.dart';
 import '../theme/responsive.dart';
 import '../widgets/account_conflict_dialog.dart';
 import '../widgets/app_top_bar.dart';
@@ -125,9 +126,13 @@ class _LoginScreenState extends State<LoginScreen> {
         autoUnlockAt: e.autoUnlockAt,
         lockDuration: e.lockDuration,
         username: username,
+        source: LoginSource.manual,
       );
       if (!mounted) return;
       if (action != AccountLockedAction.dismissed) {
+        if (action == AccountLockedAction.retry) {
+          XlfTelemetry.lockRetry(source: LoginSource.manual.value);
+        }
         // 解锁 / 到点后直接用刚才输入的密码重试，用户不需要再点一次登录。
         _submitting = false;
         await _submitXlf();
@@ -153,9 +158,11 @@ class _LoginScreenState extends State<LoginScreen> {
       return await XlfClient.instance.login(username, password);
     } on XlfAccountSelectionRequiredException catch (e) {
       if (!mounted) return null;
-      final chosen = await showXlfLoginChoiceDialog(
+      final chosen = await showXlfIdentitySelection(
         context,
-        candidates: e.candidates,
+        e,
+        source: LoginSource.manual.value,
+        forced: false,
       );
       if (chosen == null || !mounted) return null;
       return XlfClient.instance.login(username, password, selection: chosen);

@@ -105,6 +105,16 @@ class XlfUnlockSucceededException extends XlfException {
   const XlfUnlockSucceededException([super.message = kUnlockSucceededMessage]);
 }
 
+/// 凭据登录到了与档案保存身份不一致的星立方账号。
+///
+/// 这不是密码错误，也不应计入登录失败率：凭据本身有效，但平台返回的是
+/// 另一个同名学生的学籍。调用方必须清掉本次会话，不能把对方的数据写进档案。
+class XlfIdentityMismatchException extends XlfException {
+  const XlfIdentityMismatchException([
+    super.message = '登录到的星立方账号与档案不一致，请重新登录或重新绑定',
+  ]);
+}
+
 /// 登录状态失效，且当前无法自动恢复。
 class XlfSessionExpiredException extends XlfAuthException {
   const XlfSessionExpiredException([super.message = kSessionExpiredMessage]);
@@ -151,6 +161,7 @@ String loginFailureReason(Object error) => switch (error) {
   XlfUnlockSucceededException() => 'unlock_succeeded',
   XlfNetworkException() => 'network',
   XlfAccountSelectionRequiredException() => 'account_selection',
+  XlfIdentityMismatchException() => 'identity_mismatch',
   XlfException() => 'platform_error',
   _ => 'unknown',
 };

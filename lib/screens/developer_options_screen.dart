@@ -9,6 +9,7 @@ import '../services/app_log.dart';
 import '../services/developer_options.dart';
 import '../services/html_report_import.dart';
 import '../services/offline_cache.dart';
+import '../services/xlf_telemetry.dart';
 import '../theme/responsive.dart';
 import '../widgets/app_top_bar.dart';
 import 'html_source_screen.dart';
@@ -35,9 +36,11 @@ Future<void> handleDeveloperUnlockTap(BuildContext context) async {
   final unlocked = await DeveloperOptions.instance.registerUnlockTap();
   if (!unlocked || !context.mounted) return;
   if (wasEnabled) {
+    XlfTelemetry.developerOptionsOpened();
     await openDeveloperOptions(context);
     return;
   }
+  XlfTelemetry.developerOptionsUnlocked();
   final open = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
@@ -98,8 +101,12 @@ class _DeveloperOptionsScreenState extends State<DeveloperOptionsScreen> {
     try {
       final file = await HtmlReportImporter.pick();
       if (file == null) return;
-      await _useFile(file);
+      await _useFile(file, source: 'file');
     } catch (e) {
+      XlfTelemetry.htmlReportImportFailed(
+        source: 'file',
+        errorType: XlfTelemetry.errorType(e),
+      );
       if (!mounted) return;
       setState(() => _error = '读取文件失败：$e');
     } finally {
@@ -127,8 +134,13 @@ class _DeveloperOptionsScreenState extends State<DeveloperOptionsScreen> {
           html: text,
           byteLength: utf8.encode(text).length,
         ),
+        source: 'clipboard',
       );
     } catch (e) {
+      XlfTelemetry.htmlReportImportFailed(
+        source: 'clipboard',
+        errorType: XlfTelemetry.errorType(e),
+      );
       if (!mounted) return;
       setState(() => _error = '读取剪贴板失败：$e');
     } finally {
@@ -136,12 +148,18 @@ class _DeveloperOptionsScreenState extends State<DeveloperOptionsScreen> {
     }
   }
 
-  Future<void> _useFile(ImportedHtmlFile file) async {
+  Future<void> _useFile(ImportedHtmlFile file, {required String source}) async {
     final inspection = HtmlReportImporter.inspect(file.html);
     // 只记录大小与识别结果；文件名和 HTML 内容可能包含学生信息，不写入日志。
     AppLog.instance.info(
       '开发者选项导入 HTML',
       attributes: {'bytes': file.byteLength, 'kind': inspection.kind.name},
+    );
+    XlfTelemetry.htmlReportImported(
+      source: source,
+      kind: inspection.kind.name,
+      bytes: file.byteLength,
+      previewed: inspection.canPreview,
     );
     if (!mounted) return;
     setState(() {
@@ -288,6 +306,7 @@ class _DeveloperOptionsScreenState extends State<DeveloperOptionsScreen> {
     );
     if (confirmed != true) return;
     await DeveloperOptions.instance.setEnabled(false);
+    XlfTelemetry.developerOptionsDisabled();
     if (!mounted) return;
     Navigator.of(context).pop();
   }

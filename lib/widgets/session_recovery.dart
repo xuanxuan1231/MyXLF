@@ -22,6 +22,7 @@ void installSessionRecovery() {
     await showAccountLockedDialog(
       message,
       username: XlfClient.instance.currentUsername,
+      source: LoginSource.sessionRecovery,
     );
   };
   XlfClient.instance.onCredentialsRefreshed = (username, password) async {
@@ -70,12 +71,14 @@ Future<AccountLockedAction> showAccountLockedDialog(
   DateTime? autoUnlockAt,
   Duration? lockDuration,
   String? username,
+  LoginSource source = LoginSource.manual,
 }) {
   return _lockedDialogFuture ??= _showAccountLockedDialog(
     message,
     autoUnlockAt: autoUnlockAt,
     lockDuration: lockDuration,
     username: username,
+    source: source,
   ).whenComplete(() => _lockedDialogFuture = null);
 }
 
@@ -84,6 +87,7 @@ Future<AccountLockedAction> _showAccountLockedDialog(
   DateTime? autoUnlockAt,
   Duration? lockDuration,
   String? username,
+  LoginSource source = LoginSource.manual,
 }) async {
   final navigator = appNavigatorKey.currentState;
   if (navigator == null) return AccountLockedAction.dismissed;
@@ -95,6 +99,7 @@ Future<AccountLockedAction> _showAccountLockedDialog(
           autoUnlockAt: autoUnlockAt,
           lockDuration: lockDuration,
           username: username,
+          source: source,
         ),
       ) ??
       AccountLockedAction.dismissed;
@@ -247,12 +252,14 @@ class _AccountLockedDialog extends StatefulWidget {
     this.autoUnlockAt,
     this.lockDuration,
     this.username,
+    this.source = LoginSource.manual,
   });
 
   final String message;
   final DateTime? autoUnlockAt;
   final Duration? lockDuration;
   final String? username;
+  final LoginSource source;
 
   @override
   State<_AccountLockedDialog> createState() => _AccountLockedDialogState();
@@ -313,7 +320,11 @@ class _AccountLockedDialogState extends State<_AccountLockedDialog> {
       _error = null;
     });
     try {
-      await XlfClient.instance.unlockAccount(username, code);
+      await XlfClient.instance.unlockAccount(
+        username,
+        code,
+        source: widget.source,
+      );
       if (!mounted) return;
       _codeController.clear();
       Navigator.of(context).pop(AccountLockedAction.unlocked);

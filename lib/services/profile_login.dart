@@ -287,16 +287,8 @@ Future<Account> activateProfileSessions(Account account) async {
           // 同名账号可能对应多个学籍，必须回到档案保存的那一个。
           preferredUserId: current.userId,
           preferredSchoolId: current.schoolId,
+          expectedUserId: current.userId,
         );
-        final expectedId = current.userId?.trim() ?? '';
-        final actualId = result.userId.trim();
-        if (expectedId.isNotEmpty &&
-            actualId.isNotEmpty &&
-            expectedId != actualId) {
-          // 凭据登录到了另一个同名账号：清掉会话，避免展示对方的数据。
-          await XlfClient.instance.clearSession();
-          throw const XlfException('登录到的星立方账号与档案不一致，请重新绑定该账号');
-        }
         current = current.copyWith(
           schoolName: result.schoolName,
           className: result.className,
@@ -307,6 +299,9 @@ Future<Account> activateProfileSessions(Account account) async {
           lastLoginAt: DateTime.now().millisecondsSinceEpoch,
         );
         current = await AccountStore.instance.addOrUpdate(current);
+      } on XlfIdentityMismatchException {
+        // 凭据登录到了另一个同名账号：清掉会话，避免展示对方的数据。
+        await XlfClient.instance.clearSession();
       } catch (_) {
         // 星立方暂时不可用不影响未来学苑；首页会展示星立方错误。
       }
