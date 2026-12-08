@@ -470,6 +470,90 @@ class XlfClient {
   }
 
   // ---------------------------------------------------------------------------
+  // 解锁
+  // ---------------------------------------------------------------------------
+
+  /// 使用平台解锁码立即解除账号锁定。
+  ///
+  /// 平台把解锁码当作「临时密码」处理：用 `findUnitOrClassMessage` 提交
+  /// 加密后的解锁码即可解除锁定，成功时返回 `type == 0` 且没有错误文案。
+  /// 解锁码只参与本次请求：不写入账号档案、安全存储、日志或遥测。
+  ///
+  /// 成功返回 true；解锁码错误 / 已失效等失败会抛出 [XlfException]。
+  Future<bool> unlockAccount(String username, String unlockCode) {
+    final generation = _sessionGeneration;
+    final future = _loginQueue.then(
+      (_) => _doUnlockAccount(username, unlockCode, generation),
+    );
+    _loginQueue = future.then<void>((_) {}, onError: (_) {});
+    return future;
+  }
+
+  Future<bool> _doUnlockAccount(
+    String username,
+    String unlockCode,
+    int generation,
+  ) async {
+    if (generation != _sessionGeneration) {
+      throw const XlfSessionExpiredException();
+    }
+    final name = username.trim();
+    final code = unlockCode.trim();
+    if (name.isEmpty) {
+      throw const XlfException('请输入用户名');
+    }
+    if (code.isEmpty) {
+      throw const XlfException('请输入解锁码');
+    }
+
+    // 解锁不应该打断当前已登录的账号：请求结束后恢复原会话 Cookie。
+    final previousCookies = await _snapshotCookies();
+    try {
+      // 平台允许把解锁码填在密码框里：用解锁码代替密码查询学籍，
+      // 成功时会解除锁定并返回一个空的 type=0 结果。
+      await _get('/login.jsp', loginRequest: true);
+      final encName = AesCrypto.instance.encrypt(name);
+      final encCode = AesCrypto.instance.encrypt(code);
+      final units = await _dwrFindUnitOrClass(
+        encName,
+        encCode,
+        loginRequest: true,
+      );
+
+      final unlocked = units.any(isUnlockSuccessUnit);
+      if (!unlocked) {
+        final unit = units.isNotEmpty ? units.first : const <String, dynamic>{};
+        final failure = loginFailureFromUnit(unit);
+        if (failure is XlfAccountLockedException) {
+          _noteLocked(name, failure.message);
+          throw failure;
+        }
+        throw const XlfAuthException('解锁码不正确或已失效');
+      }
+
+      if (_lockedUsername == name) {
+        _lockedUsername = null;
+        _lockedMessage = null;
+      }
+      AppLog.instance.info('账号解锁成功');
+      return true;
+    } catch (e) {
+      if (e is XlfAccountLockedException) {
+        _noteLocked(name, e.message);
+      }
+      AppLog.instance.warn(
+        '账号解锁失败',
+        attributes: {'type': e.runtimeType.toString()},
+      );
+      rethrow;
+    } finally {
+      if (generation == _sessionGeneration) {
+        await _restoreCookies(previousCookies);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // 登录
   // ---------------------------------------------------------------------------
 
@@ -570,9 +654,13 @@ class XlfClient {
             ),
       ];
       if (candidates.isEmpty) {
-        final unitFailure = loginFailureFromUnit(
-          units.isNotEmpty ? units.first : const <String, dynamic>{},
-        );
+        final unit = units.isNotEmpty ? units.first : const <String, dynamic>{};
+        // 平台允许把解锁码填在密码框里。此时锁定已解除，但没有返回学籍；
+        // 必须提示用户重新输入真正的密码，不能当成普通密码错误。
+        if (isUnlockSuccessUnit(unit)) {
+          throw const XlfUnlockSucceededException();
+        }
+        final unitFailure = loginFailureFromUnit(unit);
         if (unitFailure != null) {
           if (unitFailure is XlfAccountLockedException) {
             _noteLocked(username, unitFailure.message);
@@ -699,9 +787,11 @@ class XlfClient {
       // 登录失败：回滚会话 Cookie，当前账号不受影响。
       // 若期间已登出，则不能回滚（那会把刚清掉的会话又恢复出来）。
       final durationMs = DateTime.now().difference(startedAt).inMilliseconds;
-      // 需要用户选择学籍不是失败：不写「登录失败」日志，也不计入失败率。
+      // 需要用户选择学籍、或用密码框解锁成功，都不是登录失败：
+      // 不写「登录失败」日志，也不计入失败率。
       final needsSelection = e is XlfAccountSelectionRequiredException;
-      if (!needsSelection) {
+      final unlocked = e is XlfUnlockSucceededException;
+      if (!needsSelection && !unlocked) {
         AppLog.instance.log(
           e is XlfAuthException || e is XlfAccountLockedException
               ? AppLogLevel.warn

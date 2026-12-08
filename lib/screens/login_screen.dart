@@ -110,9 +110,28 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
         result,
       );
+    } on XlfUnlockSucceededException catch (e) {
+      if (!mounted) return;
+      // 用户按平台提示把解锁码填进了密码框：锁定已解除，但不能把它当密码
+      // 继续登录，也不能让密码管理器把它保存下来。
+      _passwordController.clear();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), behavior: SnackBarBehavior.floating),
+      );
     } on XlfAccountLockedException catch (e) {
       if (!mounted) return;
-      await showAccountLockedDialog(e.message);
+      final action = await showAccountLockedDialog(
+        e.message,
+        autoUnlockAt: e.autoUnlockAt,
+        lockDuration: e.lockDuration,
+        username: username,
+      );
+      if (!mounted) return;
+      if (action != AccountLockedAction.dismissed) {
+        // 解锁 / 到点后直接用刚才输入的密码重试，用户不需要再点一次登录。
+        _submitting = false;
+        await _submitXlf();
+      }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

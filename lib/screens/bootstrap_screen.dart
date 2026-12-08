@@ -29,7 +29,8 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
   String? _connectionError;
 
   /// 默认账号被锁定：停留在本页，避免反复自动尝试登录。
-  String? _lockMessage;
+  XlfAccountLockedException? _lockError;
+  String? _lockedUsername;
 
   @override
   void initState() {
@@ -41,7 +42,8 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
     if (mounted) {
       setState(() {
         _connectionError = null;
-        _lockMessage = null;
+        _lockError = null;
+        _lockedUsername = null;
       });
     }
 
@@ -251,8 +253,19 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
     } on XlfAccountLockedException catch (e) {
       if (!mounted) return;
       setState(() {
-        _lockMessage = e.message;
+        _lockError = e;
+        _lockedUsername = defaultAccount.xlfLoginUsername;
       });
+      await _showLockDialog(e);
+    } on XlfUnlockSucceededException catch (e) {
+      if (!mounted) return;
+      _goto(
+        LoginScreen(
+          initialUsername: defaultAccount.xlfLoginUsername,
+          initialError: e.message,
+        ),
+        'Login',
+      );
     } on XlfAuthException catch (e) {
       if (!mounted) return;
       _goto(
@@ -273,6 +286,18 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
         _connectionError = e.toString();
       });
     }
+  }
+
+  /// 展示锁定提示；用户解锁或到点后自动重试默认账号登录。
+  Future<void> _showLockDialog(XlfAccountLockedException error) async {
+    final action = await showAccountLockedDialog(
+      error.message,
+      autoUnlockAt: error.autoUnlockAt,
+      lockDuration: error.lockDuration,
+      username: _lockedUsername,
+    );
+    if (!mounted || action == AccountLockedAction.dismissed) return;
+    await _init();
   }
 
   /// 自动恢复 icourse 会话；未绑定或 token 失效时返回 null，不影响星立方登录。
@@ -325,14 +350,36 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
   }
 
   Widget _buildBody(BuildContext context, ColorScheme scheme) {
-    if (_lockMessage != null) {
+    final lockError = _lockError;
+    if (lockError != null) {
       return _status(
         context,
         scheme,
         icon: Icons.lock_outline,
         title: '账号已被锁定',
-        message: _lockMessage!,
-        action: M3EFilledButton(onPressed: _init, child: const Text('重试')),
+        message: lockError.message,
+        extra: lockError.autoUnlockAt == null
+            ? null
+            : Padding(
+                padding: const EdgeInsets.only(top: 16),
+                child: AutoUnlockCountdown(
+                  autoUnlockAt: lockError.autoUnlockAt!,
+                  lockDuration: lockError.lockDuration,
+                ),
+              ),
+        action: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            M3EFilledButton(onPressed: _init, child: const Text('重试')),
+            if ((_lockedUsername?.trim() ?? '').isNotEmpty) ...[
+              const SizedBox(height: 8),
+              M3EOutlinedButton(
+                onPressed: () => _showLockDialog(lockError),
+                child: const Text('输入解锁码'),
+              ),
+            ],
+          ],
+        ),
         secondary: M3ETextButton(
           onPressed: () => _goto(const LoginScreen(), 'Login'),
           child: const Text('使用其他账号'),
@@ -377,6 +424,7 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
     required String title,
     required String message,
     required Widget action,
+    Widget? extra,
     Widget? secondary,
   }) {
     final textTheme = Theme.of(context).textTheme;
@@ -392,6 +440,7 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
           textAlign: TextAlign.center,
           style: textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
         ),
+        if (extra != null) extra,
         const SizedBox(height: 24),
         action,
         if (secondary != null) ...[const SizedBox(height: 8), secondary],

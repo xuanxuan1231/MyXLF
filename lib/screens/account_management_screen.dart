@@ -217,7 +217,15 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     } on XlfAccountLockedException catch (e) {
       if (!mounted) return;
       closeLoading();
-      await showAccountLockedDialog(e.message);
+      final action = await showAccountLockedDialog(
+        e.message,
+        autoUnlockAt: e.autoUnlockAt,
+        lockDuration: e.lockDuration,
+        username: account.xlfLoginUsername,
+      );
+      if (!mounted || action == AccountLockedAction.dismissed) return;
+      // 解锁 / 到点后重新走一次切换流程。
+      await _switchTo(account);
     } catch (e) {
       // 凭据失效等情况：拒绝切换，停留在本页，当前账号与会话不受影响。
       if (!mounted) return;

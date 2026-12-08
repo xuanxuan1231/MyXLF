@@ -72,8 +72,37 @@ class XlfAccountSelectionRequiredException extends XlfException {
 }
 
 /// 账号已被平台锁定，需要等待解锁或联系管理员。
+///
+/// [autoUnlockAt] 是平台给出的自动解锁时间（如果能从锁定文案或 `lockTime`
+/// 推算出来）。[lockDuration] 只在文案里直接给出剩余时长时才有值，用于
+/// 界面展示自动解锁进度；两者都不包含解锁码等敏感信息。
 class XlfAccountLockedException extends XlfAuthException {
-  const XlfAccountLockedException([super.message = kAccountLockedMessage]);
+  const XlfAccountLockedException([
+    super.message = kAccountLockedMessage,
+    this.autoUnlockAt,
+    this.lockDuration,
+  ]);
+
+  /// 预计自动解锁时间；无法确定时为 null。
+  final DateTime? autoUnlockAt;
+
+  /// 平台给出的原始锁定时长（例如「30 分钟」），用于展示进度。
+  final Duration? lockDuration;
+
+  /// 距离自动解锁还剩多久；没有自动解锁时间时返回 null，已到点返回零。
+  Duration? remainingAt(DateTime now) {
+    final target = autoUnlockAt;
+    if (target == null) return null;
+    final remaining = target.difference(now);
+    return remaining.isNegative ? Duration.zero : remaining;
+  }
+}
+
+/// 用户在密码框输入了解锁码：平台已解除锁定，但还需要重新输入密码。
+///
+/// 这不是登录失败，也不应计入失败率；界面应清空密码框并提示重新输入密码。
+class XlfUnlockSucceededException extends XlfException {
+  const XlfUnlockSucceededException([super.message = kUnlockSucceededMessage]);
 }
 
 /// 登录状态失效，且当前无法自动恢复。
@@ -87,6 +116,7 @@ class XlfNetworkException extends XlfException {
 }
 
 const String kAccountLockedMessage = '账号已被锁定，请联系班主任或管理员解锁，或稍后再试';
+const String kUnlockSucceededMessage = '账号锁定已解除，请重新输入密码登录';
 const String kSessionExpiredMessage = '登录状态已失效，请重新登录';
 const String kNetworkErrorMessage = '无法连接服务器，请检查网络后重试';
 
@@ -118,6 +148,7 @@ String loginFailureReason(Object error) => switch (error) {
   XlfAccountLockedException() => 'account_locked',
   XlfSessionExpiredException() => 'session_expired',
   XlfAuthException() => 'invalid_credentials',
+  XlfUnlockSucceededException() => 'unlock_succeeded',
   XlfNetworkException() => 'network',
   XlfAccountSelectionRequiredException() => 'account_selection',
   XlfException() => 'platform_error',
@@ -146,6 +177,82 @@ String _cleanHtmlText(String text) {
       .trim();
 }
 
+/// 平台锁定文案中的剩余时长，例如「请于 29 分钟 30 秒后登录」「30 分钟后重试」。
+final RegExp _lockDurationPattern = RegExp(
+  r'(?:(\d+)\s*个?\s*(?:小时|钟头)\s*(?:(\d+)\s*(?:分钟|分))?\s*(?:(\d+)\s*(?:秒钟|秒))?)'
+  r'|(?:(\d+)\s*(?:分钟|分)\s*(?:(\d+)\s*(?:秒钟|秒))?)'
+  r'|(?:(\d+)\s*(?:秒钟|秒))',
+);
+
+Duration? _parseLockDuration(String text) {
+  final match = _lockDurationPattern.firstMatch(text);
+  if (match == null) return null;
+  int group(int index) => int.tryParse(match.group(index) ?? '') ?? 0;
+  if (match.group(1) != null) {
+    return Duration(hours: group(1), minutes: group(2), seconds: group(3));
+  }
+  if (match.group(4) != null) {
+    return Duration(minutes: group(4), seconds: group(5));
+  }
+  if (match.group(6) != null) {
+    return Duration(seconds: group(6));
+  }
+  return null;
+}
+
+/// 解析平台的 `lockTime`。它可能是毫秒 / 秒时间戳，也可能是日期字符串；
+/// 只有晚于当前时间时才作为自动解锁时间，历史锁定记录直接忽略。
+DateTime? _parseLockTime(Object? raw, DateTime now) {
+  if (raw == null) return null;
+  if (raw is num) {
+    var milliseconds = raw.toInt();
+    if (milliseconds <= 0) return null;
+    // 13 位是毫秒，10 位是秒；兼容平台两种写法。
+    if (milliseconds < 100000000000) milliseconds *= 1000;
+    final time = DateTime.fromMillisecondsSinceEpoch(milliseconds);
+    return time.isAfter(now) ? time : null;
+  }
+  final text = raw.toString().trim();
+  if (text.isEmpty || text == 'null' || text == 'undefined') return null;
+  if (RegExp(r'^\d+$').hasMatch(text)) {
+    return _parseLockTime(int.parse(text), now);
+  }
+  final time = DateTime.tryParse(text.replaceFirst(' ', 'T'));
+  return time != null && time.isAfter(now) ? time : null;
+}
+
+/// 根据锁定文案和 `lockTime` 构造带自动解锁时间的异常。
+XlfAccountLockedException _lockedException(
+  String message, {
+  Object? lockTime,
+  DateTime? now,
+}) {
+  final current = now ?? DateTime.now();
+  // 文案里的剩余时长是用户能直接看到的信息，优先于 lockTime 的历史记录。
+  final duration = _parseLockDuration(message);
+  final autoUnlockAt = duration != null
+      ? current.add(duration)
+      : _parseLockTime(lockTime, current);
+  return XlfAccountLockedException(message, autoUnlockAt, duration);
+}
+
+/// 平台把解锁码当作密码处理：密码框里提交解锁码时，
+/// `findUnitOrClassMessage` 会返回 `type == 0`、`errorMessage` 为空、
+/// `lockTime` 为空且没有用户信息，表示锁定已解除但尚未登录。
+bool isUnlockSuccessUnit(Map<String, dynamic> unit) {
+  final type = unit['type'];
+  final errorText = (unit['errorMessage'] as String?)?.trim();
+  final lockTime = unit['lockTime']?.toString().trim();
+  final hasLockTime =
+      lockTime != null && lockTime.isNotEmpty && lockTime != 'null';
+  final hasUser = (unit['userId']?.toString().trim() ?? '').isNotEmpty;
+  if (hasUser && type == 1) return true;
+  return type == 0 &&
+      !hasUser &&
+      !hasLockTime &&
+      (errorText == null || errorText.isEmpty);
+}
+
 /// 根据 DWR `findUnitOrClassMessage` 的返回对象判断登录失败原因。
 ///
 /// 返回 null 表示用户名密码正确（`type == 1`）。注意：
@@ -153,7 +260,9 @@ String _cleanHtmlText(String text) {
 /// - `ifLocked` 只是平台的锁定功能开关，测试账号即使返回 true 也能正常登录。
 /// 真正的锁定拦截发生在登录表单阶段，由 [loginFailureFromRedirect] /
 /// [loginFailureFromPage] 兜底。
-XlfException? loginFailureFromUnit(Map<String, dynamic> unit) {
+///
+/// [now] 只用于测试，默认取当前时间。
+XlfException? loginFailureFromUnit(Map<String, dynamic> unit, {DateTime? now}) {
   final type = unit['type'];
   final errorText = (unit['errorMessage'] as String?)?.trim();
   final lockTime = unit['lockTime']?.toString().trim();
@@ -164,11 +273,15 @@ XlfException? loginFailureFromUnit(Map<String, dynamic> unit) {
 
   if (type == 1) return null;
   if (messageSaysLocked) {
-    return XlfAccountLockedException(errorText);
+    return _lockedException(errorText, lockTime: unit['lockTime'], now: now);
   }
   if (hasLockTime && (errorText == null || errorText.isEmpty)) {
     // 没有任何提示但存在锁定记录：按锁定处理更稳妥。
-    return const XlfAccountLockedException();
+    return _lockedException(
+      kAccountLockedMessage,
+      lockTime: unit['lockTime'],
+      now: now,
+    );
   }
   return XlfAuthException(
     errorText != null && errorText.isNotEmpty ? errorText : '用户名或密码错误',
@@ -205,16 +318,29 @@ String? loginPageErrorMessage(String html) {
 }
 
 /// 根据登录页内容判断失败原因；返回 null 表示未发现错误提示。
-XlfException? loginFailureFromPage(String html, {String? location}) {
+///
+/// [now] 只用于测试，默认取当前时间。
+XlfException? loginFailureFromPage(
+  String html, {
+  String? location,
+  DateTime? now,
+}) {
   final redirectFailure = location == null
       ? null
       : loginFailureFromRedirect(location);
-  if (redirectFailure != null) return redirectFailure;
-
   final message = loginPageErrorMessage(html);
+  if (redirectFailure != null) {
+    // 重定向只说明「被锁定」，页面上的红字通常还带有剩余时长。
+    if (redirectFailure is XlfAccountLockedException &&
+        message != null &&
+        _looksLocked(message)) {
+      return _lockedException(message, now: now);
+    }
+    return redirectFailure;
+  }
   if (message == null) return null;
   if (message.contains('系统暂时无法访问')) {
     return XlfException(message);
   }
-  return loginFailureFromUnit({'type': 0, 'errorMessage': message});
+  return loginFailureFromUnit({'type': 0, 'errorMessage': message}, now: now);
 }
