@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -217,6 +218,88 @@ void main() {
     );
   });
 
+  group('账号解锁', () {
+    const unlockOkReply =
+        'handleCallback("0","0",[{type:0,errorMessage:"",lockTime:null,'
+        'userId:null}]);';
+    const unlockBadReply =
+        'handleCallback("0","0",[{type:0,errorMessage:"用户名或密码错误。"}]);';
+
+    test('解锁码按平台约定提交到 findUnitOrClassMessage，成功后可以重新登录', () async {
+      server.lockMessage = '您的帐户已经锁定，请于 30 分钟后登录。';
+      await expectLater(
+        XlfClient.instance.login('A', 'pass-A'),
+        throwsA(isA<XlfAccountLockedException>()),
+      );
+
+      server.lockMessage = null;
+      server.unlockReply = unlockOkReply;
+      final unlocked = await XlfClient.instance.unlockAccount(
+        'A',
+        'unlock-code',
+      );
+      expect(unlocked, isTrue);
+      expect(server.unlockBodies, isNotEmpty);
+      expect(server.unlockBodies.last, contains('findUnitOrClassMessage'));
+      // 解锁码只以加密后的形式出现在请求里，客户端不会写日志或本地存储。
+      expect(server.unlockBodies.last, isNot(contains('unlock-code')));
+
+      server.unlockReply = null;
+      final result = await XlfClient.instance.login('A', 'pass-A');
+      expect(result.userId, '3');
+    });
+
+    test('解锁码错误时给出可重试提示', () async {
+      server.unlockReply = unlockBadReply;
+      await expectLater(
+        XlfClient.instance.unlockAccount('A', 'bad-code'),
+        throwsA(
+          isA<XlfAuthException>().having(
+            (e) => e.message,
+            'message',
+            '解锁码不正确或已失效',
+          ),
+        ),
+      );
+    });
+
+    test('在密码框输入解锁码时提示重新输入密码且不计入登录失败', () async {
+      AppLog.instance.resetForTest();
+      AppLog.instance.forwardToPostHog = false;
+      server.rawUnitReply = unlockOkReply;
+
+      await expectLater(
+        XlfClient.instance.login('A', 'unlock-code'),
+        throwsA(isA<XlfUnlockSucceededException>()),
+      );
+
+      final logMessages = AppLog.instance.recent().map(
+        (entry) => entry.message,
+      );
+      expect(logMessages, isNot(contains('登录失败')));
+      AppLog.instance.resetForTest();
+    });
+
+    test('解锁过程不会把解锁码写进诊断日志', () async {
+      AppLog.instance.resetForTest();
+      AppLog.instance.forwardToPostHog = false;
+      server.unlockReply = unlockBadReply;
+      const code = 'never-log-this-code';
+
+      await expectLater(
+        XlfClient.instance.unlockAccount('A', code),
+        throwsA(isA<XlfException>()),
+      );
+
+      final logText = AppLog.instance
+          .recent()
+          .map((entry) => entry.toLine())
+          .join('\n');
+      expect(logText, isNot(contains(code)));
+      AppLog.instance.resetForTest();
+    });
+  });
+
   group('登录埋点', () {
     setUp(() {
       AppLog.instance.resetForTest();
@@ -296,6 +379,135 @@ void main() {
     });
   });
 
+  group('多学籍账号', () {
+    // 同一个用户名和密码命中两个学籍：初中（第一个）与高一。
+    const multiReply =
+        'handleCallback("0","0",['
+        '{attemptTimes:0,classId:1,className:"一班",errorMessage:null,'
+        'schoolId:2,schoolName:"测试中学",type:1,userId:3},'
+        '{attemptTimes:0,classId:9,className:"九班",errorMessage:null,'
+        'schoolId:2,schoolName:"测试中学",type:null,userId:9}'
+        ']);';
+
+    test('未指定学籍时要求用户选择，而不是默认取第一个', () async {
+      server.rawUnitReply = multiReply;
+
+      await expectLater(
+        XlfClient.instance.login('A', 'pass-A'),
+        throwsA(
+          isA<XlfAccountSelectionRequiredException>().having(
+            (e) => e.candidates.length,
+            'candidates.length',
+            2,
+          ),
+        ),
+      );
+      expect(XlfClient.instance.currentUsername, isNull);
+    });
+
+    test('用户选择第二个学籍后登录到第二个用户', () async {
+      server.rawUnitReply = multiReply;
+      const chosen = XlfLoginCandidate(
+        userId: '9',
+        schoolId: '2',
+        classId: '9',
+        schoolName: '测试中学',
+        className: '九班',
+      );
+
+      final result = await XlfClient.instance.login(
+        'A',
+        'pass-A',
+        selection: chosen,
+      );
+      expect(result.userId, '9');
+      expect(result.classId, '9');
+      expect(result.className, '九班');
+    });
+
+    test('自动登录按档案用户 ID 恢复对应学籍，不被第一个带偏', () async {
+      server.rawUnitReply = multiReply;
+
+      final result = await XlfClient.instance.login(
+        'A',
+        'pass-A',
+        source: LoginSource.auto,
+        preferredUserId: '9',
+        preferredSchoolId: '2',
+      );
+      expect(result.userId, '9');
+      expect(result.classId, '9');
+    });
+
+    test('升级迁移：即使档案存有用户 ID 也强制用户确认一次', () async {
+      server.rawUnitReply = multiReply;
+
+      // 旧版本可能把档案写成错误的学籍（例如本次返回的第一个），
+      // 因此迁移时必须忽略保存的 ID，让用户重新确认。
+      await expectLater(
+        XlfClient.instance.login(
+          'A',
+          'pass-A',
+          source: LoginSource.auto,
+          preferredUserId: '9',
+          preferredSchoolId: '2',
+          forceIdentitySelection: true,
+        ),
+        throwsA(
+          isA<XlfAccountSelectionRequiredException>().having(
+            (e) => e.preferredUserIdMissing,
+            'preferredUserIdMissing',
+            false,
+          ),
+        ),
+      );
+      expect(XlfClient.instance.currentUsername, isNull);
+    });
+
+    test('档案保存的学籍已不在返回结果时要求用户重新选择', () async {
+      server.rawUnitReply = multiReply;
+
+      await expectLater(
+        XlfClient.instance.login(
+          'A',
+          'pass-A',
+          source: LoginSource.auto,
+          preferredUserId: '404',
+          preferredSchoolId: '2',
+        ),
+        throwsA(
+          isA<XlfAccountSelectionRequiredException>()
+              .having(
+                (e) => e.preferredUserIdMissing,
+                'preferredUserIdMissing',
+                true,
+              )
+              .having((e) => e.candidates.length, 'candidates.length', 2),
+        ),
+      );
+      expect(XlfClient.instance.currentUsername, isNull);
+    });
+
+    test('选择的学籍已失效时拒绝登录', () async {
+      server.rawUnitReply = multiReply;
+
+      await expectLater(
+        XlfClient.instance.login(
+          'A',
+          'pass-A',
+          selection: const XlfLoginCandidate(
+            userId: '9',
+            schoolId: '2',
+            classId: '404',
+            schoolName: '测试中学',
+            className: '九班',
+          ),
+        ),
+        throwsA(isA<XlfAuthException>()),
+      );
+    });
+  });
+
   group('登录失败原因分类', () {
     test('按异常类型给出粗粒度原因，且不含账号信息', () {
       expect(
@@ -312,6 +524,12 @@ void main() {
       );
       expect(loginFailureReason(const XlfNetworkException()), 'network');
       expect(
+        loginFailureReason(
+          XlfAccountSelectionRequiredException(const <XlfLoginCandidate>[]),
+        ),
+        'account_selection',
+      );
+      expect(
         loginFailureReason(const XlfException('平台返回格式异常')),
         'platform_error',
       );
@@ -327,6 +545,10 @@ class _FakeServer implements HttpClientAdapter {
   String? lockMessage;
   String? rawUnitReply;
   String? lastCookie;
+
+  /// 非空时，findUnitOrClassMessage 返回这段原始响应（模拟解锁请求）。
+  String? unlockReply;
+  final List<String> unlockBodies = [];
 
   /// 非空时，DWR 校验请求会等待它完成（模拟慢网络）。
   Completer<void>? gate;
@@ -352,6 +574,10 @@ class _FakeServer implements HttpClientAdapter {
     }
     if (url.contains('findUnitOrClassMessage')) {
       if (gate != null) await gate!.future;
+      if (unlockReply != null) {
+        unlockBodies.add(await _readBody(requestStream));
+        return _text(unlockReply!);
+      }
       if (rawUnitReply != null) return _text(rawUnitReply!);
       if (lockMessage != null) {
         return _text(
@@ -379,6 +605,15 @@ class _FakeServer implements HttpClientAdapter {
       );
     }
     return _text('<html>home</html>');
+  }
+
+  Future<String> _readBody(Stream<Uint8List>? stream) async {
+    if (stream == null) return '';
+    final bytes = <int>[];
+    await for (final chunk in stream) {
+      bytes.addAll(chunk);
+    }
+    return utf8.decode(bytes, allowMalformed: true);
   }
 
   ResponseBody _text(String body, {String? cookie}) {

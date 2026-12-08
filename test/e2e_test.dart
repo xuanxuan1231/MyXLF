@@ -15,6 +15,31 @@ import 'package:xlf/services/xlf_client.dart';
 void main() {
   final username = Platform.environment['XLF_E2E_USERNAME'] ?? '';
   final password = Platform.environment['XLF_E2E_PASSWORD'] ?? '';
+  final preferredUserId = Platform.environment['XLF_E2E_USER_ID'] ?? '';
+
+  /// 登录；若账号命中多个学籍，按需选择（默认第一个，可用环境变量指定）。
+  Future<LoginResult> loginSelecting({String preferred = ''}) async {
+    try {
+      return await XlfClient.instance.login(username, password);
+    } on XlfAccountSelectionRequiredException catch (e) {
+      // ignore: avoid_print
+      print('该账号对应多个学籍：');
+      for (final candidate in e.candidates) {
+        // ignore: avoid_print
+        print(
+          ' - ${candidate.schoolName} / ${candidate.className} '
+          '/ uid=${candidate.userId}',
+        );
+      }
+      final chosen = preferred.isEmpty
+          ? e.candidates.first
+          : e.candidates.firstWhere(
+              (candidate) => candidate.userId == preferred,
+              orElse: () => e.candidates.first,
+            );
+      return XlfClient.instance.login(username, password, selection: chosen);
+    }
+  }
 
   test(
     '端到端：登录 → 考试列表 → 总分报告 → 学科报告',
@@ -22,7 +47,7 @@ void main() {
       XlfClient.instance.init();
 
       // 1. 登录
-      final result = await XlfClient.instance.login(username, password);
+      final result = await loginSelecting(preferred: preferredUserId);
       expect(result.schoolName, isNotEmpty);
       expect(result.userId, isNotEmpty);
       // ignore: avoid_print
@@ -91,6 +116,98 @@ void main() {
       expect(chartBytes, isNotEmpty);
       // ignore: avoid_print
       print('图表图片字节：${chartBytes.length}');
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+    skip: username.isEmpty || password.isEmpty
+        ? '请设置 XLF_E2E_USERNAME / XLF_E2E_PASSWORD 后运行'
+        : false,
+  );
+
+  test(
+    '同一账号多个学籍：选择不同学籍登录到不同 userId',
+    () async {
+      XlfClient.instance.init();
+
+      XlfAccountSelectionRequiredException? selection;
+      try {
+        final single = await XlfClient.instance.login(username, password);
+        // ignore: avoid_print
+        print('该账号只有一个学籍：uid=${single.userId}，跳过多学籍验证');
+        return;
+      } on XlfAccountSelectionRequiredException catch (e) {
+        selection = e;
+      }
+
+      expect(selection.candidates.length, greaterThan(1));
+      final userIds = <String>{};
+      for (final candidate in selection.candidates) {
+        final result = await XlfClient.instance.login(
+          username,
+          password,
+          selection: candidate,
+        );
+        expect(result.userId, candidate.userId);
+        expect(result.classId, candidate.classId);
+        userIds.add(result.userId);
+        // ignore: avoid_print
+        print(
+          '选择 ${candidate.schoolName} / ${candidate.className} '
+          '→ uid=${result.userId}',
+        );
+      }
+      expect(userIds.length, selection.candidates.length);
+
+      // 模拟自动登录 / 切换账号：只按档案保存的用户 ID 恢复学籍，
+      // 不能被平台返回的第一个（本次是初中）带偏。
+      final pinnedCandidate = selection.candidates.last;
+      final pinned = await XlfClient.instance.login(
+        username,
+        password,
+        source: LoginSource.auto,
+        preferredUserId: pinnedCandidate.userId,
+        preferredSchoolId: pinnedCandidate.schoolId,
+      );
+      expect(pinned.userId, pinnedCandidate.userId);
+      expect(pinned.classId, pinnedCandidate.classId);
+      // ignore: avoid_print
+      print('按档案身份恢复 ${pinned.className} → uid=${pinned.userId}');
+
+      // 模拟旧版本档案保存了已失效 / 错误的 userId：必须要求重新选择，
+      // 不能随便挑一个别的学籍继续登录。
+      await expectLater(
+        XlfClient.instance.login(
+          username,
+          password,
+          source: LoginSource.auto,
+          preferredUserId: '000000',
+        ),
+        throwsA(
+          isA<XlfAccountSelectionRequiredException>().having(
+            (e) => e.preferredUserIdMissing,
+            'preferredUserIdMissing',
+            true,
+          ),
+        ),
+      );
+
+      // 升级迁移：即使档案存有正确的 userId，也强制用户确认一次学籍。
+      await expectLater(
+        XlfClient.instance.login(
+          username,
+          password,
+          source: LoginSource.auto,
+          preferredUserId: pinnedCandidate.userId,
+          preferredSchoolId: pinnedCandidate.schoolId,
+          forceIdentitySelection: true,
+        ),
+        throwsA(
+          isA<XlfAccountSelectionRequiredException>().having(
+            (e) => e.candidates.length,
+            'candidates.length',
+            greaterThan(1),
+          ),
+        ),
+      );
     },
     timeout: const Timeout(Duration(minutes: 2)),
     skip: username.isEmpty || password.isEmpty

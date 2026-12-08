@@ -470,15 +470,12 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
 
   /// 提分优先级始终启用，但不改变平台科目顺序，只用标签强调需要关注的科目。
   ///
-  /// 只有一科参加考试时，「失分最多 / 失分率最高」必然落在这一科上，没有
-  /// 比较意义，因此不展示失分相关标签；平均分比较仍然保留。
+  /// 只有一科参加考试时，「失分率最高」必然落在这一科上，没有比较意义，
+  /// 因此不展示失分率标签；平均分比较仍然保留。
   List<_SubjectTag> _subjectTags(ScoreReport score, SubjectScore subject) {
     if (!subject.participated) return const [];
     final tags = <_SubjectTag>[];
     final hasComparison = score.participatedSubjectCount > 1;
-    if (hasComparison && identical(score.maxLostSubject, subject)) {
-      tags.add(const _SubjectTag('失分最多', _SubjectTagTone.error));
-    }
     if (hasComparison && identical(score.maxLostRateSubject, subject)) {
       tags.add(const _SubjectTag('失分率最高', _SubjectTagTone.tertiary));
     }
@@ -792,13 +789,11 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
                       _subjectToneTag(
                         tag.label,
                         switch (tag.tone) {
-                          _SubjectTagTone.error => scheme.errorContainer,
                           _SubjectTagTone.tertiary => scheme.tertiaryContainer,
                           _SubjectTagTone.secondary =>
                             scheme.secondaryContainer,
                         },
                         switch (tag.tone) {
-                          _SubjectTagTone.error => scheme.onErrorContainer,
                           _SubjectTagTone.tertiary =>
                             scheme.onTertiaryContainer,
                           _SubjectTagTone.secondary =>
@@ -1334,7 +1329,12 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
   String _fmtNum(double? v) {
     if (v == null) return '-';
     if (v == v.roundToDouble()) return v.toInt().toString();
-    return v.toString();
+    // 浮点运算可能产生 8.599999999999994 这类尾数，最多保留两位小数并去掉
+    // 末尾的 0。
+    return v
+        .toStringAsFixed(2)
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
   }
 
   String _pct(double rate) {
@@ -1346,7 +1346,7 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
   }
 }
 
-enum _SubjectTagTone { error, tertiary, secondary }
+enum _SubjectTagTone { tertiary, secondary }
 
 class _SubjectTag {
   const _SubjectTag(this.label, this.tone);

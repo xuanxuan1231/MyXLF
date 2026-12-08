@@ -84,6 +84,44 @@ void main() {
       expect(failure.message, isNot(contains('secret-code')));
     });
 
+    test('锁定文案中的剩余时长用于自动解锁倒计时', () {
+      final now = DateTime(2026, 12, 8, 12);
+      final failure =
+          loginFailureFromUnit({
+                'type': 0,
+                'errorMessage': '您的帐户已经锁定，请于 12 分钟 30 秒后登录。',
+              }, now: now)
+              as XlfAccountLockedException;
+
+      expect(failure.lockDuration, const Duration(minutes: 12, seconds: 30));
+      expect(
+        failure.autoUnlockAt,
+        now.add(const Duration(minutes: 12, seconds: 30)),
+      );
+      expect(
+        failure.remainingAt(now.add(const Duration(minutes: 2))),
+        const Duration(minutes: 10, seconds: 30),
+      );
+    });
+
+    test('未来的 lockTime 作为自动解锁时间，历史记录忽略', () {
+      final now = DateTime(2026, 12, 8, 12);
+      final future =
+          loginFailureFromUnit({
+                'type': 0,
+                'lockTime': now
+                    .add(const Duration(minutes: 5))
+                    .millisecondsSinceEpoch,
+              }, now: now)
+              as XlfAccountLockedException;
+      expect(future.autoUnlockAt, now.add(const Duration(minutes: 5)));
+
+      final past =
+          loginFailureFromUnit({'type': 0, 'lockTime': 1793191761000}, now: now)
+              as XlfAccountLockedException;
+      expect(past.autoUnlockAt, isNull);
+    });
+
     test('密码错误但仍有尝试次数时不是锁定', () {
       final failure = loginFailureFromUnit({
         'type': 0,

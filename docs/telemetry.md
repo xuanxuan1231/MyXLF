@@ -84,6 +84,8 @@ debug 构建完全不初始化 PostHog，也不会展示说明页或上报任何
 - 页面浏览（`$screen`）与功能使用情况；
 - 登录成功 / 失败（`Login Succeeded` / `Login Failed`：来源、耗时与失败原因分类，
   不含账号、密码、学校或班级）；
+- 星立方账号锁定与解锁、多学籍选择、增强功能开关和开发者选项导入
+  （`Xlf *` 事件：只含来源、候选数量、耗时、稳定的功能 ID 与错误分类）；
 - 未来学苑（Beta）功能使用情况（`Icourse *` 事件：数据源切换、登录、课程与
   逐题回顾加载、原始数据导出；只含匿名编号、数量、耗时与错误分类）；
 - 崩溃报告与异常堆栈（`$exception`）；
@@ -151,7 +153,7 @@ debug 构建完全不初始化 PostHog，也不会展示说明页或上报任何
 | --- | --- | --- |
 | 用途 | 可聚合的统计口径：DAU、页面参与度、崩溃率、版本分布 | 单次运行的排查线索：这个用户这次为什么失败 |
 | 结构 | 固定事件名 + 属性，可建图表 / 漏斗 | 自由文本 + 属性，适合搜索与上下文串读 |
-| 覆盖 | `$screen`、生命周期、`$exception`、`Login Succeeded` / `Login Failed`、遥测同意开关 | `AppLog` 的所有写入：启动、登录、网络、缓存、工单、导出 |
+| 覆盖 | `$screen`、生命周期、`$exception`、`Login Succeeded` / `Login Failed`、`Xlf *`、`Icourse *`、遥测同意开关 | `AppLog` 的所有写入：启动、登录、网络、缓存、工单、导出 |
 
 以下重叠是有意保留的，统计时注意不要重复计算：
 
@@ -173,6 +175,40 @@ debug 构建完全不初始化 PostHog，也不会展示说明页或上报任何
 
 其余日志（工单操作、原始数据导出、缓存回退、DWR 解析等）没有对应事件，
 属于纯排查信息。
+
+## 星立方功能事件
+
+星立方相关的新事件集中在
+[`lib/services/xlf_telemetry.dart`](../lib/services/xlf_telemetry.dart)，
+统一以 `Xlf ` 前缀命名（登录事件沿用已有的 `Login Succeeded` /
+`Login Failed`）。属性同样只包含来源、数量、耗时、稳定的功能 ID 与错误分类，
+**不包含**账号、姓名、学校 / 班级、平台用户 ID、成绩、解锁码、文件名或 HTML 内容。
+
+| 事件 | 触发时机 | 主要属性 |
+| --- | --- | --- |
+| `Xlf Account Locked` | 展示账号锁定提示 | `source`、`has_auto_unlock`、`can_unlock` |
+| `Xlf Lock Retry` | 自动解锁时间已到，用户点击「重试登录」 | `source` |
+| `Xlf Unlock Started` | 提交解锁码开始解锁 | — |
+| `Xlf Unlock Succeeded` | 解锁码被平台接受，锁定解除 | `duration_ms` |
+| `Xlf Unlock Via Password` | 用户把解锁码填进密码框并解除锁定 | `duration_ms` |
+| `Xlf Unlock Failed` | 解锁码错误、失效或网络失败 | `duration_ms`、`reason`、`error_type` |
+| `Xlf Identity Selection Required` | 同一凭据命中多个学籍，需要用户选择 | `source`、`candidate_count`、`preferred_missing`、`forced` |
+| `Xlf Identity Selected` | 用户在学籍选择框中选定一个学籍 | `source`、`candidate_count`、`preferred_missing`、`forced` |
+| `Xlf Identity Selection Cancelled` | 用户取消学籍选择 | `source`、`candidate_count`、`preferred_missing`、`forced` |
+| `Xlf Identity Mismatch` | 登录到的学生与档案不一致，结果被拒绝 | `source` |
+| `Xlf Enhancement Toggled` | 开启 / 关闭任一增强功能 | `feature`、`enabled` |
+| `Xlf Grade Score Total Toggled` | 切换「总分也按等级分重算」 | `enabled` |
+| `Xlf Grade Score Hint Dismissed` | 关闭「已按等级分显示成绩」提示 | — |
+| `Xlf Developer Options Unlocked` | 完成 7 次点按的隐藏手势 | `already_enabled` |
+| `Xlf Developer Options Disabled` | 在开发者选项中关闭入口 | — |
+| `Xlf Html Report Imported` | 从文件或剪贴板导入 HTML 并完成识别 | `source`、`kind`、`bytes`、`previewed` |
+| `Xlf Html Report Import Failed` | 读取文件 / 剪贴板失败 | `source`、`error_type` |
+
+`source` 与登录事件保持一致（`manual` / `auto` / `switch_account` /
+`session_recovery`）；`feature` 使用增强功能的稳定 ID（如
+`grade_score_primary`），不会随界面文案变化。`preferred_missing` 表示档案
+保存的学籍已不在平台返回结果中，`forced` 表示这次选择来自旧档案升级后的
+强制确认；两者用于评估升级迁移的命中情况。
 
 ## 未来学苑（Beta）事件
 
@@ -266,6 +302,10 @@ debug 构建完全不初始化 PostHog，也不会展示说明页或上报任何
 | 用户参与度 | `$screen` 事件、`Application Session Ended.duration_s` | Unique screens per user、平均 `duration_s`、Session 数 |
 | 登录成功率 | `Login Succeeded` / `Login Failed` 事件 | Insight：成功率 = `Login Succeeded` 数 ÷（两者之和），Breakdown `source` / `reason` |
 | 登录耗时 | `Login Succeeded.duration_ms` | Insight → Property value → 平均 `duration_ms`，Breakdown `source` |
+| 账号锁定与解锁 | `Xlf Account Locked`、`Xlf Unlock Started` / `Succeeded` / `Failed` / `Via Password` | Insight：按 `source` 看锁定率，按 `reason` 看解锁失败原因 |
+| 多学籍选择 | `Xlf Identity Selection Required` / `Selected` / `Cancelled`、`Xlf Identity Mismatch` | Insight：按 `source` / `preferred_missing` 看迁移确认与取消率 |
+| 增强功能使用 | `Xlf Enhancement Toggled`、`Xlf Grade Score Total Toggled` | Insight：按 `feature`、`enabled` 聚合开关比例 |
+| 开发者选项 | `Xlf Developer Options Unlocked`、`Xlf Html Report Imported` / `Failed` | Insight：按 `kind` / `source` 看 HTML 报告导入与识别情况 |
 | 未来学苑登录成功率 | `Icourse Web Login Succeeded` / `Icourse Web Login Failed` | Insight：成功率，Breakdown `reason` / `error_type` |
 | 未来学苑课程与回顾成功率 | `Icourse Course Loaded` / `Icourse Course Failed`、`Icourse Attempt Review Loaded` / `Icourse Attempt Review Failed` | Insight：按 `course_id` / `reason` 聚合失败率与耗时 |
 | 活跃安装量 | 设备 ID（ANDROID_ID / IDFV）去重 | Insight → Unique users（按时间窗口） |
@@ -300,6 +340,7 @@ debug 构建完全不初始化 PostHog，也不会展示说明页或上报任何
 | `lib/services/app_log.dart` | 本机环形缓冲、日志级别、异常记录与 PostHog Logs 转发 |
 | `lib/services/log_sanitizer.dart` | 日志脱敏（密码、令牌、邮箱、手机号、路径等） |
 | `lib/services/icourse_telemetry.dart` | 未来学苑（Beta）事件与失败原因归一 |
+| `lib/services/xlf_telemetry.dart` | 星立方登录、解锁、多学籍、增强功能与开发者选项事件 |
 | `lib/services/raw_capture.dart` | 考试列表 / 报告原始响应快照与内存环形缓冲 |
 | `lib/services/raw_capture_export.dart` | 原始快照的保存 / 分享 / 打包，并写入诊断日志 |
 | `lib/services/file_actions.dart` | 文本文件保存 / 分享的平台条件导出 |

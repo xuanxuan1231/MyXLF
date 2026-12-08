@@ -527,13 +527,6 @@ class _SubjectLine extends StatelessWidget {
                         scheme.onTertiaryContainer,
                       ),
                     if (hasComparison &&
-                        identical(score.maxLostSubject, subject))
-                      _tag(
-                        '失分最多',
-                        scheme.errorContainer,
-                        scheme.onErrorContainer,
-                      ),
-                    if (hasComparison &&
                         identical(score.maxLostRateSubject, subject))
                       _tag(
                         '失分率最高',
@@ -616,7 +609,12 @@ String _identityLine(TotalReport report) {
 String _fmt(double? value) {
   if (value == null) return '-';
   if (value == value.roundToDouble()) return value.toInt().toString();
-  return value.toString();
+  // 浮点运算可能产生 8.599999999999994 这类尾数，最多保留两位小数并去掉
+  // 末尾的 0。
+  return value
+      .toStringAsFixed(2)
+      .replaceFirst(RegExp(r'0+$'), '')
+      .replaceFirst(RegExp(r'\.$'), '');
 }
 
 String _pct(double rate) {

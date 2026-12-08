@@ -51,7 +51,7 @@ void main() {
     expect(find.text('张三'), findsNothing);
 
     // 提分优先级始终启用，但只作为科目行标签出现，不改变平台科目顺序。
-    expect(find.text('失分最多'), findsOneWidget);
+    expect(find.text('失分最多'), findsNothing);
     expect(find.text('失分率最高'), findsOneWidget);
     expect(find.text('低于平均 10'), findsOneWidget);
     expect(
@@ -68,6 +68,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('隐私模式 · 个人信息已隐藏'), findsNothing);
     expect(find.text('张三'), findsOneWidget);
+  });
+
+  testWidgets('低于平均的差值会消除浮点尾数', (tester) async {
+    final report = TotalReport(
+      examName: '浮点精度测试',
+      studentName: '张三',
+      scoreReport: ScoreReport(
+        examName: '浮点精度测试',
+        studentName: '张三',
+        totalFullScore: 100,
+        totalScore: 80,
+        subjects: [SubjectScore(name: '数学', fullScore: 100, score: 170)],
+        averageScores: const ScoreMetricRow(bySubject: {'数学': 178.6}),
+      ),
+      subjects: const [],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: ReportExportScreen(report: report),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 178.6 - 170 在浮点运算中等于 8.599999999999994。
+    expect(find.text('低于平均 8.6'), findsOneWidget);
+    expect(find.text('低于平均 8.599999999999994'), findsNothing);
   });
 
   testWidgets('只有一科时不再显示失分相关标签', (tester) async {
