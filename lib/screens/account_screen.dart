@@ -4,6 +4,7 @@ import 'package:m3e_core/m3e_core.dart';
 
 import '../models/models.dart';
 import '../services/account_store.dart';
+import '../services/developer_options.dart';
 import '../services/icourse_client.dart';
 import '../services/icourse_telemetry.dart';
 import '../services/raw_capture.dart';
@@ -13,6 +14,7 @@ import '../widgets/app_top_bar.dart';
 import '../widgets/beta_notice.dart';
 import 'about_screen.dart';
 import 'account_management_screen.dart';
+import 'developer_options_screen.dart';
 import 'enhancement_settings_screen.dart';
 import 'icourse_web_login_screen.dart';
 import 'login_history_screen.dart';
@@ -226,6 +228,15 @@ class AccountScreen extends StatelessWidget {
       MaterialPageRoute(
         builder: (_) => const AboutScreen(),
         settings: const RouteSettings(name: 'About'),
+      ),
+    );
+  }
+
+  Future<void> _openDeveloperOptions(BuildContext context) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => const DeveloperOptionsScreen(),
+        settings: const RouteSettings(name: 'Developer Options'),
       ),
     );
   }
@@ -492,6 +503,35 @@ class AccountScreen extends StatelessWidget {
       ],
     );
 
+    // 开发者选项默认隐藏，只有在「关于」页完成隐藏手势后才显示。
+    final developerSection = ListenableBuilder(
+      listenable: DeveloperOptions.instance,
+      builder: (context, _) {
+        if (!DeveloperOptions.instance.enabled) {
+          return const SizedBox.shrink();
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SizedBox(height: 24),
+            const _SectionLabel('开发者'),
+            M3ESegmentedList(
+              itemCount: 1,
+              outerRadius: 24,
+              padding: EdgeInsets.zero,
+              onTap: (_) => _openDeveloperOptions(context),
+              itemBuilder: (_, __) => _settingsTile(
+                scheme,
+                icon: Icons.developer_mode,
+                title: '开发者选项',
+                subtitle: '导入 HTML 报告预览与诊断工具',
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
     // 退出登录：破坏性操作单独成组，避免误触。
     final logoutSection = M3ESegmentedList(
       itemCount: 1,
@@ -514,6 +554,7 @@ class AccountScreen extends StatelessWidget {
         accountSection,
         const SizedBox(height: 24),
         appSection,
+        developerSection,
         const SizedBox(height: 24),
         logoutSection,
       ],

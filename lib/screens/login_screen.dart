@@ -12,6 +12,7 @@ import '../widgets/account_conflict_dialog.dart';
 import '../widgets/app_top_bar.dart';
 import '../widgets/beta_notice.dart';
 import '../widgets/session_recovery.dart';
+import 'developer_options_screen.dart';
 import 'icourse_web_login_screen.dart';
 import 'main_shell.dart';
 import 'profile_binding_screen.dart';
@@ -275,13 +276,18 @@ class _LoginScreenState extends State<LoginScreen> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Center(
-                          child: Image.asset(
-                            Theme.of(context).brightness == Brightness.dark
-                                ? 'assets/images/logo_dark.png'
-                                : 'assets/images/logo_light.png',
-                            width: 96,
-                            height: 96,
-                            semanticLabel: 'MyXLF',
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            // 隐藏的开发者选项入口：连续点按图标 7 次。
+                            onTap: () => handleDeveloperUnlockTap(context),
+                            child: Image.asset(
+                              Theme.of(context).brightness == Brightness.dark
+                                  ? 'assets/images/logo_dark.png'
+                                  : 'assets/images/logo_light.png',
+                              width: 96,
+                              height: 96,
+                              semanticLabel: 'MyXLF',
+                            ),
                           ),
                         ),
                         const SizedBox(height: 12),

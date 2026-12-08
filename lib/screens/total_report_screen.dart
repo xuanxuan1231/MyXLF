@@ -29,10 +29,14 @@ class TotalReportScreen extends StatefulWidget {
     super.key,
     required this.testId,
     required this.examName,
+    this.previewHtml,
   });
 
   final String testId;
   final String examName;
+
+  /// 开发者选项：直接从这段 HTML 解析并展示，不请求网络。
+  final String? previewHtml;
 
   @override
   State<TotalReportScreen> createState() => _TotalReportScreenState();
@@ -68,11 +72,38 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
     if (mounted) setState(() {});
   }
 
+  /// 开发者预览：本地 HTML 不写入离线缓存，也不保存到原始响应列表。
+  void _loadPreview(String html) {
+    try {
+      final report = Parsers.parseTotalReport(html);
+      if (!mounted) return;
+      setState(() {
+        _report = report;
+        _rawHtml = html;
+        _rawFromCache = false;
+        _loading = false;
+        _fromCache = false;
+        _cachedAt = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '预览解析失败：$e';
+        _loading = false;
+      });
+    }
+  }
+
   Future<void> _load() async {
     setState(() {
       _loading = true;
       _error = null;
     });
+    final previewHtml = widget.previewHtml;
+    if (previewHtml != null) {
+      _loadPreview(previewHtml);
+      return;
+    }
     final cacheKey = OfflineCache.instance.totalReportKey(
       username: XlfClient.instance.currentUsername,
       testId: widget.testId,
@@ -179,6 +210,10 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
   }
 
   void _openSubject(TotalReport report, SubjectLink link) {
+    if (widget.previewHtml != null) {
+      _showSnack('预览模式不支持打开学科报告');
+      return;
+    }
     final subject = report.scoreReport.subjectForName(link.subjectName);
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -205,14 +240,17 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final examName = widget.examName.isNotEmpty
+        ? widget.examName
+        : (_report?.examName ?? '');
     return ReportPageScaffold(
-      title: widget.examName.isEmpty ? '成绩分析' : widget.examName,
-      subtitle: widget.examName.isEmpty ? null : '成绩分析',
+      title: examName.isEmpty ? '成绩分析' : examName,
+      subtitle: examName.isEmpty ? null : '成绩分析',
       actions: [
         // 桌面端没有下拉刷新手势，提供显式刷新入口。
         if (context.isDesktopPlatform)
           IconButton(
-            tooltip: '刷新成绩分析',
+            tooltip: widget.previewHtml == null ? '刷新成绩分析' : '重新解析预览',
             onPressed: _loading ? null : _load,
             icon: const Icon(Icons.refresh),
           ),
@@ -407,7 +445,7 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
       subject.participated ? subject.fullScore : null,
       scoreCaption: useGradeScore ? '等级分' : null,
       rawScore: useGradeScore ? subject.score : null,
-      showChevron: link != null,
+      showChevron: widget.previewHtml == null && link != null,
       // 平台入口参数里的层次在多科目考试中统一是总分层次，只有报告里
       // 没有任何层次分组时才回退到它，避免给缺考 / 未分组科目标错层次。
       levelName:

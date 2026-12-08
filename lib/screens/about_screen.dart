@@ -7,6 +7,7 @@ import '../services/update_checker.dart';
 import '../theme/responsive.dart';
 import '../widgets/app_top_bar.dart';
 import '../widgets/update_dialog.dart';
+import 'developer_options_screen.dart';
 
 /// 关于页：应用信息、版本号、项目主页与更新检查。
 class AboutScreen extends StatefulWidget {
@@ -149,10 +150,20 @@ class _AboutScreenState extends State<AboutScreen> {
                     const SizedBox(height: 12),
                     Text('MyXLF', style: textTheme.headlineSmall),
                     const SizedBox(height: 4),
-                    Text(
-                      _version.isEmpty ? '版本读取中…' : '版本 $_version',
-                      style: textTheme.bodyMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => handleDeveloperUnlockTap(context),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        child: Text(
+                          _version.isEmpty ? '版本读取中…' : '版本 $_version',
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 12),

@@ -35,6 +35,7 @@ class SubjectReportScreen extends StatefulWidget {
     this.criticalLevel,
     this.grade,
     this.gradeScore,
+    this.previewHtml,
   });
 
   final SubjectLink link;
@@ -48,6 +49,9 @@ class SubjectReportScreen extends StatefulWidget {
   /// 科目等级与等级分（来自总分分析报告的成绩单）。
   final String? grade;
   final double? gradeScore;
+
+  /// 开发者选项：直接从这段 HTML 解析并展示，不请求网络。
+  final String? previewHtml;
 
   @override
   State<SubjectReportScreen> createState() => _SubjectReportScreenState();
@@ -81,11 +85,38 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
     if (mounted) setState(() {});
   }
 
+  /// 开发者预览：本地 HTML 不写入离线缓存，也不保存到原始响应列表。
+  void _loadPreview(String html) {
+    try {
+      final report = SubjectReportParser.parse(html);
+      if (!mounted) return;
+      setState(() {
+        _report = report;
+        _rawHtml = html;
+        _rawFromCache = false;
+        _loading = false;
+        _fromCache = false;
+        _cachedAt = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = '预览解析失败：$e';
+        _loading = false;
+      });
+    }
+  }
+
   Future<void> _load() async {
     setState(() {
       _loading = true;
       _error = null;
     });
+    final previewHtml = widget.previewHtml;
+    if (previewHtml != null) {
+      _loadPreview(previewHtml);
+      return;
+    }
     final preferMobile = EnhancementSettings.instance.isEnabled(
       EnhancementSettings.mobileGradeStats,
     );
@@ -237,7 +268,9 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final subjectName = widget.link.subjectName;
+    final subjectName = widget.link.subjectName.isNotEmpty
+        ? widget.link.subjectName
+        : (_report?.subjectName ?? '');
     final hasSubject = subjectName.isNotEmpty;
 
     return ReportPageScaffold(
@@ -247,7 +280,7 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
         // 桌面端没有下拉刷新手势，提供显式刷新入口。
         if (context.isDesktopPlatform)
           IconButton(
-            tooltip: '刷新学科分析',
+            tooltip: widget.previewHtml == null ? '刷新学科分析' : '重新解析预览',
             onPressed: _loading ? null : _load,
             icon: const Icon(Icons.refresh),
           ),
@@ -295,7 +328,8 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
       if (_fromCache && _cachedAt != null)
         OfflineNotice(savedAt: _cachedAt!, onRetry: _load),
       _buildHero(report),
-      if (report.answerSheet != null)
+      // 预览模式没有登录会话，答卷图片无法请求，因此不展示答卷入口。
+      if (widget.previewHtml == null && report.answerSheet != null)
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [_sectionTitle('答卷'), _buildAnswerSheetSection(report)],

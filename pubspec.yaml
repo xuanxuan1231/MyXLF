@@ -73,6 +73,8 @@ dependencies:
   # macOS / iOS / Android 仍使用上面的 webview_flutter 内嵌页面。
   desktop_webview_window: ^0.4.3
   flutter_math_fork: ^0.7.4
+  # 开发者选项：通过系统文件选择器读取用户保存的星立方 HTML。
+  file_selector: ^1.1.0
 
 dev_dependencies:
   flutter_test:

@@ -14,5 +14,8 @@
 	<!-- 保存答卷图片到「照片」所需的沙盒资源访问权限。 -->
 	<key>com.apple.security.personal-information.photos-library</key>
 	<true/>
+	<!-- 开发者选项：读取用户通过文件选择器选择的 HTML 文件。 -->
+	<key>com.apple.security.files.user-selected.read-only</key>
+	<true/>
 </dict>
 </plist>

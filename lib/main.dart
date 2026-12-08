@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'screens/bootstrap_screen.dart';
 import 'services/app_log.dart';
+import 'services/developer_options.dart';
 import 'services/enhancement_settings.dart';
 import 'services/export_preferences.dart';
 import 'services/telemetry.dart';
@@ -29,6 +30,8 @@ void main() {
       );
       // 增强功能默认开启，先读取本地开关再构建界面，避免首帧闪烁。
       await EnhancementSettings.instance.init();
+      // 开发者选项默认隐藏；读取上次是否通过隐藏手势开启过。
+      await DeveloperOptions.instance.init();
       // 导出隐私模式默认开启，读取用户上次的选择。
       await ExportPreferences.instance.init();
 
