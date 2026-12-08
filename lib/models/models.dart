@@ -17,11 +17,27 @@ class HomeFilters {
   final List<FilterOption> semesters;
 }
 
+/// 星立方登录身份与某个档案的匹配结果。
+///
+/// 星立方的登录名（学生姓名 / 手机号）并不保证唯一：同名甚至同密码的
+/// 两个学生是完全不同的账号。因此只要平台返回了用户 ID，就必须以
+/// 「学校 + 用户 ID」判断身份，不能再用姓名或密码猜测。
+enum XlfIdentityMatch {
+  /// 平台用户 ID 一致，可以确定是同一个星立方账号。
+  same,
+
+  /// 平台用户 ID 明确不同，是两个不同的星立方账号。
+  different,
+
+  /// 至少一方缺少平台用户 ID，只能按登录名做不精确匹配。
+  unknown,
+}
+
 /// 一个已保存的登录账号（用于多账户管理）。
 ///
-/// 从 v2 起，[username] 是档案在本机的稳定标识；星立方登录名单独保存在
-/// [xlfUsername]。这样可以支持「只登录未来学苑」的档案，之后再绑定星立方，
-/// 而不需要修改档案主键。
+/// [username] 只是档案在本机的稳定标识，不是登录名，也不要求唯一对应
+/// 星立方姓名。星立方登录名单独保存在 [xlfUsername]，平台用户 ID 保存在
+/// [userId]；同名学生的两个档案因此可以同时存在、分别保存密码。
 class Account {
   Account({
     required this.username,
@@ -32,6 +48,7 @@ class Account {
     this.userId,
     this.schoolId,
     this.classId,
+    this.xlfIdentityConfirmed = false,
     this.isDefault = false,
     this.lastLoginAt,
     this.icourseUsername = '',
@@ -43,11 +60,11 @@ class Account {
     this.icourseConnected = false,
   });
 
-  /// 档案标识。
+  /// 档案在本机的稳定标识（不是登录名）。
   ///
-  /// 旧版账号直接使用星立方登录名；新版只登录未来学苑的档案使用
-  /// `icourse-<userId>` 这类稳定键。界面展示请使用 [displayName]，
-  /// 不要直接显示这个值。
+  /// 新版星立方档案使用 `xlf-<schoolId>-<userId>`，未来学苑档案使用
+  /// `icourse-<userId>`；旧版账号仍可能是星立方登录名。界面展示请使用
+  /// [displayName]，不要直接显示这个值，也不要把它当成唯一的星立方身份。
   final String username;
 
   /// 星立方登录名（学生姓名或手机号）。
@@ -76,6 +93,14 @@ class Account {
 
   /// 班级 ID（登录时由 DWR 返回）。
   final String? classId;
+
+  /// 星立方身份是否已经确认过。
+  ///
+  /// 旧版本可能把同名学生的档案写成了另一个学籍，仅凭已有的 [userId]
+  /// 无法判断它是否仍然正确。升级后第一次使用该档案时会强制让用户在
+  /// 平台返回的多个学籍中确认一次；确认后置为 true，之后按 [userId]
+  /// 精确匹配，不再重复询问。新建 / 重新绑定的档案直接视为已确认。
+  final bool xlfIdentityConfirmed;
 
   /// 是否为默认账号。
   bool isDefault;
@@ -125,8 +150,73 @@ class Account {
   /// 实际用于登录星立方的用户名；未绑定时为空字符串。
   String get xlfLoginUsername => (xlfUsername ?? username).trim();
 
+  /// 是否已经拿到星立方平台用户 ID。
+  ///
+  /// 登录名可以重复，只有用户 ID 才能稳定地区分同名学生。
+  bool get hasXlfIdentity =>
+      hasXlfAccount && (userId?.trim().isNotEmpty ?? false);
+
+  /// 星立方身份键：学校 ID + 用户 ID；缺少用户 ID 时返回 null。
+  ///
+  /// 用于离线缓存等需要稳定隔离、但不适合暴露给界面的场景。
+  String? get xlfIdentityKey {
+    if (!hasXlfIdentity) return null;
+    final school = schoolId?.trim() ?? '';
+    final id = userId!.trim();
+    return school.isEmpty ? 'id:$id' : 'school:$school:$id';
+  }
+
   /// 星立方侧的展示名；未绑定时为空字符串。
   String get xlfDisplayName => hasXlfAccount ? xlfLoginUsername : '';
+
+  /// 判断一次星立方登录（登录名 + 平台用户 ID）是否属于本档案。
+  ///
+  /// 只有在双方都有用户 ID 时才可能返回 [XlfIdentityMatch.same]；只有
+  /// 双方都没有用户 ID 的旧数据才退回登录名精确匹配。单方缺少 ID 时
+  /// 返回 [XlfIdentityMatch.unknown]，由调用方决定是提示用户还是允许新建。
+  XlfIdentityMatch matchXlfIdentity({
+    required String loginName,
+    String? userId,
+    String? schoolId,
+  }) {
+    if (!hasXlfAccount) return XlfIdentityMatch.different;
+
+    final targetName = loginName.trim().toLowerCase();
+    final ownName = xlfLoginUsername.trim().toLowerCase();
+    final sameName = targetName.isNotEmpty && targetName == ownName;
+    final targetId = userId?.trim() ?? '';
+    final ownId = this.userId?.trim() ?? '';
+
+    if (targetId.isNotEmpty && ownId.isNotEmpty) {
+      if (targetId != ownId) return XlfIdentityMatch.different;
+      final targetSchool = schoolId?.trim() ?? '';
+      final ownSchool = this.schoolId?.trim() ?? '';
+      if (targetSchool.isNotEmpty &&
+          ownSchool.isNotEmpty &&
+          targetSchool != ownSchool) {
+        return XlfIdentityMatch.different;
+      }
+      return XlfIdentityMatch.same;
+    }
+
+    if (targetId.isEmpty && ownId.isEmpty) {
+      return sameName ? XlfIdentityMatch.same : XlfIdentityMatch.different;
+    }
+
+    // 一方来自旧数据、没有用户 ID：姓名只能作为线索，不能当作确定身份。
+    return sameName ? XlfIdentityMatch.unknown : XlfIdentityMatch.different;
+  }
+
+  /// 两个档案是否确定绑定同一个星立方账号。
+  bool sameXlfAccount(Account other) {
+    if (!hasXlfAccount || !other.hasXlfAccount) return false;
+    return matchXlfIdentity(
+          loginName: other.xlfLoginUsername,
+          userId: other.userId,
+          schoolId: other.schoolId,
+        ) ==
+        XlfIdentityMatch.same;
+  }
 
   /// 是否已绑定 icourse 账号。
   bool get hasIcourseAccount => icourseUsername.trim().isNotEmpty;
@@ -177,6 +267,7 @@ class Account {
     String? userId,
     String? schoolId,
     String? classId,
+    bool? xlfIdentityConfirmed,
     bool? isDefault,
     int? lastLoginAt,
     String? icourseUsername,
@@ -199,6 +290,9 @@ class Account {
       userId: clearXlf ? null : (userId ?? this.userId),
       schoolId: clearXlf ? null : (schoolId ?? this.schoolId),
       classId: clearXlf ? null : (classId ?? this.classId),
+      xlfIdentityConfirmed: clearXlf
+          ? false
+          : (xlfIdentityConfirmed ?? this.xlfIdentityConfirmed),
       isDefault: isDefault ?? this.isDefault,
       lastLoginAt: lastLoginAt ?? this.lastLoginAt,
       icourseUsername: clearIcourse
@@ -232,6 +326,7 @@ class Account {
     'userId': userId,
     'schoolId': schoolId,
     'classId': classId,
+    'xlfIdentityConfirmed': xlfIdentityConfirmed,
     'isDefault': isDefault,
     'lastLoginAt': lastLoginAt,
     'icourseUsername': icourseUsername,
@@ -256,6 +351,8 @@ class Account {
     userId: json['userId'] as String?,
     schoolId: json['schoolId'] as String?,
     classId: json['classId'] as String?,
+    // 旧版本没有该字段：默认未确认，升级后首次使用时让用户确认学籍。
+    xlfIdentityConfirmed: json['xlfIdentityConfirmed'] as bool? ?? false,
     isDefault: json['isDefault'] as bool? ?? false,
     lastLoginAt: json['lastLoginAt'] as int?,
     icourseUsername: json['icourseUsername'] as String? ?? '',

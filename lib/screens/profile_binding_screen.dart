@@ -149,8 +149,13 @@ class _ProfileBindingScreenState extends State<ProfileBindingScreen> {
   bool _hasDifferentBinding(Account profile) {
     final login = widget.login;
     if (login.isXlf) {
-      return profile.hasXlfAccount &&
-          profile.xlfLoginUsername.trim() != login.xlfUsername!.trim();
+      if (!profile.hasXlfAccount) return false;
+      return profile.matchXlfIdentity(
+            loginName: login.xlfUsername!.trim(),
+            userId: login.xlfUserId,
+            schoolId: login.xlfSchoolId,
+          ) !=
+          XlfIdentityMatch.same;
     }
     final icourse = login.icourseProfile!;
     return profile.hasIcourseAccount &&
@@ -161,10 +166,13 @@ class _ProfileBindingScreenState extends State<ProfileBindingScreen> {
   Future<bool?> _confirmReplace(Account profile) {
     final login = widget.login;
     final existing = login.isXlf
-        ? profile.xlfLoginUsername
+        ? _xlfSourceLabel(profile)
         : profile.icourseDisplayName;
     final incoming = login.isXlf
-        ? login.xlfUsername!
+        ? [
+            login.xlfUsername!.trim(),
+            if (login.xlfUserId.isNotEmpty) 'ID ${login.xlfUserId}',
+          ].join(' · ')
         : login.icourseProfile!.fullName;
     return showDialog<bool>(
       context: context,
@@ -189,12 +197,19 @@ class _ProfileBindingScreenState extends State<ProfileBindingScreen> {
   }
 
   /// 查找本次登录身份已经存在的档案，避免创建重复档案。
+  ///
+  /// 星立方必须按平台用户 ID 判断；同名但 ID 不同的学生是两个档案。
   Account? _exactExistingProfile() {
     final login = widget.login;
     for (final account in widget.accounts) {
       if (login.isXlf) {
         if (account.hasXlfAccount &&
-            account.xlfLoginUsername.trim() == login.xlfUsername!.trim()) {
+            account.matchXlfIdentity(
+                  loginName: login.xlfUsername!.trim(),
+                  userId: login.xlfUserId,
+                  schoolId: login.xlfSchoolId,
+                ) ==
+                XlfIdentityMatch.same) {
           return account;
         }
       } else {
@@ -414,6 +429,13 @@ class _ProfileBindingScreenState extends State<ProfileBindingScreen> {
     );
   }
 
+  /// 同名档案必须能区分：有用户 ID 时附在标签里，避免选错学生。
+  String _xlfSourceLabel(Account account) {
+    final id = account.userId?.trim() ?? '';
+    final base = '星立方 · ${account.xlfLoginUsername}';
+    return id.isEmpty ? base : '$base · ID $id';
+  }
+
   Widget _buildAccountItem(
     BuildContext context,
     Account account, {
@@ -492,7 +514,7 @@ class _ProfileBindingScreenState extends State<ProfileBindingScreen> {
                   children: [
                     _Tag(
                       label: account.hasXlfAccount
-                          ? '星立方 · ${account.xlfLoginUsername}'
+                          ? _xlfSourceLabel(account)
                           : '星立方 · 未绑定',
                       background: account.hasXlfAccount
                           ? scheme.secondaryContainer

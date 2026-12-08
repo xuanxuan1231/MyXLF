@@ -12,6 +12,7 @@ import '../widgets/account_conflict_dialog.dart';
 import '../widgets/app_top_bar.dart';
 import '../widgets/beta_notice.dart';
 import '../widgets/session_recovery.dart';
+import '../widgets/xlf_login_choice_dialog.dart';
 import 'developer_options_screen.dart';
 import 'icourse_web_login_screen.dart';
 import 'main_shell.dart';
@@ -97,8 +98,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
     setState(() => _submitting = true);
     try {
-      final result = await XlfClient.instance.login(username, password);
-      if (!mounted) return;
+      final result = await _loginXlf(username, password);
+      if (result == null || !mounted) return;
       // 通知系统本次输入已完成，允许密码管理器（如 HyperOS 密码管家）弹出“保存密码”提示。
       TextInput.finishAutofillContext();
       await _resolve(
@@ -122,6 +123,23 @@ class _LoginScreenState extends State<LoginScreen> {
       );
     } finally {
       if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  /// 登录星立方；同名账号对应多个学籍时让用户选择后再继续。
+  ///
+  /// 返回 null 表示用户取消了学籍选择。
+  Future<LoginResult?> _loginXlf(String username, String password) async {
+    try {
+      return await XlfClient.instance.login(username, password);
+    } on XlfAccountSelectionRequiredException catch (e) {
+      if (!mounted) return null;
+      final chosen = await showXlfLoginChoiceDialog(
+        context,
+        candidates: e.candidates,
+      );
+      if (chosen == null || !mounted) return null;
+      return XlfClient.instance.login(username, password, selection: chosen);
     }
   }
 

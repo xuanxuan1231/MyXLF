@@ -105,7 +105,8 @@ class _TotalReportScreenState extends State<TotalReportScreen> {
       return;
     }
     final cacheKey = OfflineCache.instance.totalReportKey(
-      username: XlfClient.instance.currentUsername,
+      // 同名学生的登录名相同，必须用平台用户 ID 隔离缓存。
+      username: XlfClient.instance.currentCacheIdentity,
       testId: widget.testId,
     );
     try {

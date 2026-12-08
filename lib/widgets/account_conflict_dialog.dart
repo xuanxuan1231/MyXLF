@@ -121,7 +121,13 @@ Future<AccountConflictAction?> showAccountConflictDialog(
                   const SizedBox(height: 6),
                   sourceLine(
                     '星立方',
-                    existing.hasXlfAccount ? existing.xlfLoginUsername : '未绑定',
+                    existing.hasXlfAccount
+                        ? [
+                            existing.xlfLoginUsername,
+                            if ((existing.userId ?? '').trim().isNotEmpty)
+                              'ID ${existing.userId!.trim()}',
+                          ].join(' · ')
+                        : '未绑定',
                     active: existing.hasXlfAccount,
                   ),
                   sourceLine(

@@ -203,15 +203,38 @@ class AccountStore {
     await prefs.setString(_accountsKey, jsonEncode(list));
   }
 
-  /// 新增账号（若用户名已存在则更新信息）。
+  /// 新增账号（若档案主键已存在则更新信息）。
+  ///
+  /// 如果档案主键不同、但星立方平台用户 ID 能确认是同一个学生（例如旧版
+  /// 直接拿登录名当主键，升级后第一次登录才拿到用户 ID），则复用旧档案，
+  /// 避免产生重复档案。仅凭姓名相同绝不合并：同名同密码可能是两个学生。
+  ///
   /// 第一个账号自动设为默认。返回保存后的账号。
   Future<Account> addOrUpdate(Account account) async {
     await load();
 
+    var idx = _accounts.indexWhere((a) => a.username == account.username);
+    if (idx < 0 && account.hasXlfIdentity) {
+      idx = _accounts.indexWhere(
+        (a) =>
+            a.hasXlfAccount &&
+            a.matchXlfIdentity(
+                  loginName: account.xlfLoginUsername,
+                  userId: account.userId,
+                  schoolId: account.schoolId,
+                ) ==
+                XlfIdentityMatch.same,
+      );
+    }
+
+    // 更新已有档案时必须写回它原本的安全存储键，不能使用调用方新生成的键，
+    // 否则下次启动会读不到刚保存的密码 / token。
+    final profileKey = idx >= 0 ? _accounts[idx].username : account.username;
+
     if (account.password.isNotEmpty) {
       try {
-        await _vault.write(account.username, account.password);
-        _legacyPasswords.remove(account.username);
+        await _vault.write(profileKey, account.password);
+        _legacyPasswords.remove(profileKey);
       } catch (e) {
         _recordStorageError(e, '保存');
         // 不把新密码写入 shared_preferences；当前会话仍可使用内存中的密码。
@@ -219,16 +242,12 @@ class AccountStore {
     }
     if (account.icourseToken.isNotEmpty) {
       try {
-        await _vault.write(
-          _icourseTokenKey(account.username),
-          account.icourseToken,
-        );
+        await _vault.write(_icourseTokenKey(profileKey), account.icourseToken);
       } catch (e) {
         _recordStorageError(e, '保存');
       }
     }
 
-    final idx = _accounts.indexWhere((a) => a.username == account.username);
     // 首次添加视为默认账号；更新已有账号时保留其默认标记，
     // 避免重新登录已保存账号后默认账号被意外取消。
     final saved = account.copyWith(
@@ -262,6 +281,9 @@ class AccountStore {
         userId: saved.userId,
         schoolId: saved.schoolId,
         classId: saved.classId,
+        // 确认状态只会从「未确认」变成「已确认」，不会被登录结果重置。
+        xlfIdentityConfirmed:
+            saved.xlfIdentityConfirmed || old.xlfIdentityConfirmed,
         isDefault: saved.isDefault,
         lastLoginAt: saved.lastLoginAt,
       );
@@ -327,16 +349,53 @@ class AccountStore {
   /// 会话过期后用户重新登录成功时，更新安全存储中的密码。
   ///
   /// [username] 通常是星立方登录名；档案主键可能不同（例如只登录过
-  /// 未来学苑、之后才绑定星立方的档案），因此找不到时再按星立方登录名
-  /// 反查档案，密码始终写回档案主键对应的安全存储键。
-  Future<void> updatePassword(String username, String password) async {
+  /// 未来学苑、之后才绑定星立方的档案）。有平台用户 ID 时必须用它定位
+  /// 档案，否则同名学生的密码会被写到错误的档案里。只有在没有 ID、且
+  /// 登录名恰好唯一命中一个档案时才按姓名回退。
+  Future<void> updatePassword(
+    String username,
+    String password, {
+    String? userId,
+    String? schoolId,
+  }) async {
     await load();
-    var idx = _accounts.indexWhere((a) => a.username == username);
+    final targetId = userId?.trim() ?? '';
+    var idx = -1;
+
+    // 有平台 ID 时优先按身份定位；即使登录名恰好等于另一个旧档案的主键，
+    // 也不能把密码写到同名学生的档案里。
+    if (targetId.isNotEmpty) {
+      final matches = <int>[
+        for (var i = 0; i < _accounts.length; i++)
+          if (_accounts[i].hasXlfAccount &&
+              _accounts[i].matchXlfIdentity(
+                    loginName: username,
+                    userId: targetId,
+                    schoolId: schoolId,
+                  ) ==
+                  XlfIdentityMatch.same)
+            i,
+      ];
+      if (matches.length == 1) idx = matches.single;
+    }
     if (idx < 0) {
-      final target = username.trim();
-      idx = _accounts.indexWhere(
-        (a) => a.hasXlfAccount && a.xlfLoginUsername == target,
-      );
+      final keyIdx = _accounts.indexWhere((a) => a.username == username);
+      // 已知平台 ID 时只允许回退到尚无 ID 的旧档案。
+      if (keyIdx >= 0 &&
+          (targetId.isEmpty || !_accounts[keyIdx].hasXlfIdentity)) {
+        idx = keyIdx;
+      }
+    }
+    if (idx < 0 && targetId.isEmpty) {
+      final target = username.trim().toLowerCase();
+      final matches = <int>[
+        for (var i = 0; i < _accounts.length; i++)
+          if (_accounts[i].hasXlfAccount &&
+              _accounts[i].xlfLoginUsername.trim().toLowerCase() == target)
+            i,
+      ];
+      // 同名档案不止一个时无法判断密码属于谁，宁可不动也不能写错。
+      if (matches.length == 1) idx = matches.single;
     }
     if (idx < 0) return;
     final profileKey = _accounts[idx].username;
@@ -354,16 +413,26 @@ class AccountStore {
     await _save();
   }
 
-  /// 查找已占用某个星立方登录名的其他档案。
-  Account? _xlfConflict(String loginName, {String? excluding}) {
-    final target = loginName.trim().toLowerCase();
-    if (target.isEmpty) return null;
+  /// 查找已占用某个星立方账号的其他档案。
+  ///
+  /// 优先按平台用户 ID 判断；只有双方都没有 ID 的旧数据才按登录名回退。
+  /// 同名但用户 ID 不同的两个学生不算冲突。
+  Account? _xlfConflict(
+    String loginName, {
+    String? userId,
+    String? schoolId,
+    String? excluding,
+  }) {
+    if (loginName.trim().isEmpty) return null;
     for (final account in _accounts) {
       if (account.username == excluding) continue;
-      if (account.hasXlfAccount &&
-          account.xlfLoginUsername.trim().toLowerCase() == target) {
-        return account;
-      }
+      if (!account.hasXlfAccount) continue;
+      final match = account.matchXlfIdentity(
+        loginName: loginName,
+        userId: userId,
+        schoolId: schoolId,
+      );
+      if (match == XlfIdentityMatch.same) return account;
     }
     return null;
   }
@@ -381,8 +450,26 @@ class AccountStore {
     if (id.isEmpty && name.isEmpty) return null;
     for (final account in _accounts) {
       if (account.username == excluding) continue;
-      if (id.isNotEmpty && (account.icourseUserId?.trim() ?? '') == id) {
-        return account;
+      final accountId = account.icourseUserId?.trim() ?? '';
+      if (id.isNotEmpty && accountId.isNotEmpty) {
+        // 双方都有稳定 ID 时只认 ID；登录名相同也可能是两个 Moodle 用户。
+        if (id == accountId) return account;
+        continue;
+      }
+      if (id.isNotEmpty && accountId.isEmpty) {
+        // 旧数据没有 ID，用登录名作为兜底线索。
+        if (name.isNotEmpty &&
+            account.icourseUsername.trim().toLowerCase() == name) {
+          return account;
+        }
+        continue;
+      }
+      if (id.isEmpty && accountId.isNotEmpty) {
+        if (name.isNotEmpty &&
+            account.icourseUsername.trim().toLowerCase() == name) {
+          return account;
+        }
+        continue;
       }
       if (name.isNotEmpty &&
           account.icourseUsername.trim().toLowerCase() == name) {
@@ -440,16 +527,52 @@ class AccountStore {
   }
 
   /// 按星立方登录名查找档案（忽略首尾空白）。
-  Future<Account?> findByXlfUsername(String xlfUsername) async {
+  ///
+  /// 有平台用户 ID 时应优先传 [userId]/[schoolId]；只有旧数据才按姓名回退。
+  /// 同名档案不止一个且无法用 ID 区分时返回 null，避免误更新其他人的密码。
+  Future<Account?> findByXlfUsername(
+    String xlfUsername, {
+    String? userId,
+    String? schoolId,
+  }) async {
     await load();
     final target = xlfUsername.trim();
     if (target.isEmpty) return null;
-    for (final account in _accounts) {
-      if (account.hasXlfAccount && account.xlfLoginUsername.trim() == target) {
-        return account;
+
+    final id = userId?.trim() ?? '';
+    if (id.isNotEmpty) {
+      for (final account in _accounts) {
+        if (account.hasXlfAccount &&
+            account.matchXlfIdentity(
+                  loginName: target,
+                  userId: id,
+                  schoolId: schoolId,
+                ) ==
+                XlfIdentityMatch.same) {
+          return account;
+        }
       }
+      // 已知平台 ID 时绝不回退到同名但 ID 不同的档案；旧档案没有 ID 时
+      // 只有同名档案唯一才敢回退，否则宁可返回 null 也不写错密码。
+      final legacyMatches = <Account>[
+        for (final account in _accounts)
+          if (account.hasXlfAccount &&
+              !account.hasXlfIdentity &&
+              account.xlfLoginUsername.trim().toLowerCase() ==
+                  target.toLowerCase())
+            account,
+      ];
+      return legacyMatches.length == 1 ? legacyMatches.single : null;
     }
-    return null;
+
+    final matches = <Account>[
+      for (final account in _accounts)
+        if (account.hasXlfAccount &&
+            account.xlfLoginUsername.trim().toLowerCase() ==
+                target.toLowerCase())
+          account,
+    ];
+    return matches.length == 1 ? matches.single : null;
   }
 
   /// 把星立方登录信息绑定到已有档案。
@@ -467,7 +590,12 @@ class AccountStore {
     _lastBindingConflict = null;
     final idx = _accounts.indexWhere((a) => a.username == profileUsername);
     if (idx < 0) return null;
-    final conflict = _xlfConflict(xlfUsername, excluding: profileUsername);
+    final conflict = _xlfConflict(
+      xlfUsername,
+      userId: result.userId,
+      schoolId: result.schoolId,
+      excluding: profileUsername,
+    );
     if (conflict != null) {
       _lastBindingConflict = conflict;
       return null;
@@ -487,6 +615,8 @@ class AccountStore {
       userId: result.userId,
       schoolId: result.schoolId,
       classId: result.classId,
+      // 绑定使用的是刚刚拿到的平台身份，视为已确认。
+      xlfIdentityConfirmed: true,
       lastLoginAt: DateTime.now().millisecondsSinceEpoch,
     );
     _accounts[idx] = updated;

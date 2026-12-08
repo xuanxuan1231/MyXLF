@@ -18,7 +18,12 @@ void installSessionRecovery() {
   XlfClient.instance.reauthPrompt = _promptReauth;
   XlfClient.instance.accountLockedNotice = showAccountLockedDialog;
   XlfClient.instance.onCredentialsRefreshed = (username, password) async {
-    await AccountStore.instance.updatePassword(username, password);
+    await AccountStore.instance.updatePassword(
+      username,
+      password,
+      userId: XlfClient.instance.currentUserId,
+      schoolId: XlfClient.instance.currentSchoolId,
+    );
   };
 }
 

@@ -122,7 +122,8 @@ class _SubjectReportScreenState extends State<SubjectReportScreen> {
     );
     // 手机版与桌面版分开缓存：关闭增强功能后不会误读带年级统计的手机版缓存。
     final cacheKey = OfflineCache.instance.subjectReportKey(
-      username: XlfClient.instance.currentUsername,
+      // 同名学生的登录名相同，必须用平台用户 ID 隔离缓存。
+      username: XlfClient.instance.currentCacheIdentity,
       testId: widget.link.testId,
       paperId: widget.link.paperId,
       variant: preferMobile ? 'mobile' : 'desktop',

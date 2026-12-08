@@ -13,6 +13,64 @@ class XlfAuthException extends XlfException {
   const XlfAuthException(super.message);
 }
 
+/// 星立方平台上的一个学籍（学校 + 班级 + 用户 ID）。
+///
+/// 同一个登录名和密码可能对应多个学籍（例如同名学生在不同学部的账号）。
+/// 平台会一次性返回全部候选项，此时必须由用户选择，不能默认取第一个，
+/// 否则账号会在用户不知情的情况下被切到另一个学部。
+class XlfLoginCandidate {
+  const XlfLoginCandidate({
+    required this.userId,
+    required this.schoolId,
+    required this.classId,
+    required this.schoolName,
+    required this.className,
+  });
+
+  final String userId;
+  final String schoolId;
+  final String classId;
+  final String schoolName;
+  final String className;
+
+  /// 学校与班级的展示文本。
+  String get label => [
+    schoolName,
+    className,
+  ].where((value) => value.trim().isNotEmpty).join(' · ');
+
+  /// 是否与指定的平台身份一致。
+  bool matches({required String userId, String? schoolId}) {
+    if (this.userId != userId) return false;
+    final targetSchool = schoolId?.trim() ?? '';
+    return targetSchool.isEmpty ||
+        this.schoolId.isEmpty ||
+        this.schoolId == targetSchool;
+  }
+}
+
+/// 同一账号对应多个学籍，必须由用户选择后才能继续登录。
+///
+/// 这是正常的“需要用户确认”状态，不是密码错误，也不应触发锁定计数。
+class XlfAccountSelectionRequiredException extends XlfException {
+  XlfAccountSelectionRequiredException(
+    this.candidates, {
+    this.preferredUserIdMissing = false,
+  }) : super(
+         preferredUserIdMissing
+             ? '档案原来的学籍已不在平台返回结果中，请重新选择要使用的账号'
+             : '该账号对应多个学校/班级，请选择要登录的一个',
+       );
+
+  final List<XlfLoginCandidate> candidates;
+
+  /// 是否是「档案保存了用户 ID，但平台返回的学籍里找不到它」。
+  ///
+  /// 旧版本可能把同名学生的档案写成了另一个学籍，或原学籍已毕业/转学。
+  /// 此时仍需让用户确认，不能随便挑一个。
+  final bool preferredUserIdMissing;
+}
+
 /// 账号已被平台锁定，需要等待解锁或联系管理员。
 class XlfAccountLockedException extends XlfAuthException {
   const XlfAccountLockedException([super.message = kAccountLockedMessage]);
@@ -61,6 +119,7 @@ String loginFailureReason(Object error) => switch (error) {
   XlfSessionExpiredException() => 'session_expired',
   XlfAuthException() => 'invalid_credentials',
   XlfNetworkException() => 'network',
+  XlfAccountSelectionRequiredException() => 'account_selection',
   XlfException() => 'platform_error',
   _ => 'unknown',
 };

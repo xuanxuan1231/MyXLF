@@ -165,9 +165,8 @@ class _TrendScreenState extends State<TrendScreen> {
     // 让图表早点出现第一段趋势。
     for (var i = 0; i < targets.length; i++) {
       final exam = targets[i];
-      final username = XlfClient.instance.currentUsername;
       final cacheKey = OfflineCache.instance.totalReportKey(
-        username: username ?? widget.account.username,
+        username: XlfClient.instance.currentCacheIdentity,
         testId: exam.testId,
       );
 

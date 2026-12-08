@@ -48,6 +48,10 @@ class PendingProfileLogin {
 
   bool get isXlf => provider == LoginProvider.xlf;
 
+  /// 星立方平台用户 ID / 学校 ID（仅 [LoginProvider.xlf]）；缺少时为空。
+  String get xlfUserId => xlfResult?.userId.trim() ?? '';
+  String get xlfSchoolId => xlfResult?.schoolId.trim() ?? '';
+
   /// 本次登录在对应数据源中的身份展示名。
   String get identityLabel {
     if (isXlf) return xlfUsername?.trim() ?? '';
@@ -108,17 +112,27 @@ ProfileRecommendation recommendProfile(
 
     if (login.isXlf) {
       final username = login.xlfUsername?.trim() ?? '';
-      if (account.hasXlfAccount &&
-          _sameText(account.xlfLoginUsername, username)) {
-        score += 1000;
-        reasons.add('星立方账号一致');
-      } else if (account.hasXlfAccount) {
-        // 同一档案已经绑定了另一个星立方账号，默认不建议覆盖。
-        score -= 600;
-        reasons.add('已绑定其他星立方账号');
-      } else {
+      if (!account.hasXlfAccount) {
         score += 20;
         reasons.add('尚未绑定星立方');
+      } else {
+        final match = account.matchXlfIdentity(
+          loginName: username,
+          userId: login.xlfUserId,
+          schoolId: login.xlfSchoolId,
+        );
+        if (match == XlfIdentityMatch.same) {
+          score += 1000;
+          reasons.add('星立方账号一致');
+        } else if (match == XlfIdentityMatch.unknown) {
+          // 旧档案没有平台 ID，只能按姓名提示；不能当成确定是同一人。
+          score += 200;
+          reasons.add('登录名一致，但缺少平台用户 ID');
+        } else {
+          // 同一档案已经绑定了另一个星立方账号，默认不建议覆盖。
+          score -= 600;
+          reasons.add('已绑定其他星立方账号');
+        }
       }
       if (_namesMatch(username, account.displayName) ||
           _namesMatch(username, account.icourseFullName ?? '')) {
@@ -174,12 +188,25 @@ ProfileRecommendation recommendProfile(
   );
 }
 
+/// 为一次星立方登录生成稳定的本机档案主键。
+///
+/// 登录名（学生姓名 / 手机号）可能对应多个学生，不能直接作为主键。优先使用
+/// 平台返回的「学校 ID + 用户 ID」；旧接口没有用户 ID 时才退回登录名。
+String xlfProfileKeyForLogin(PendingProfileLogin login) {
+  final username = login.xlfUsername?.trim() ?? '';
+  final id = login.xlfUserId;
+  if (id.isEmpty) return 'xlf-$username';
+  final school = login.xlfSchoolId;
+  return school.isEmpty ? 'xlf-$id' : 'xlf-$school-$id';
+}
+
 /// 按本次登录新建档案。
 Future<Account> createProfileFromLogin(PendingProfileLogin login) async {
   final now = DateTime.now().millisecondsSinceEpoch;
   final account = switch (login.provider) {
     LoginProvider.xlf => Account(
-      username: login.xlfUsername!.trim(),
+      // 档案主键使用平台用户 ID，同名学生的两个档案才能同时存在。
+      username: xlfProfileKeyForLogin(login),
       xlfUsername: login.xlfUsername!.trim(),
       password: login.xlfPassword ?? '',
       schoolName: login.xlfResult?.schoolName,
@@ -187,6 +214,8 @@ Future<Account> createProfileFromLogin(PendingProfileLogin login) async {
       userId: login.xlfResult?.userId,
       schoolId: login.xlfResult?.schoolId,
       classId: login.xlfResult?.classId,
+      // 本次登录已由平台返回 / 用户选择确定了学籍，不需要再迁移确认。
+      xlfIdentityConfirmed: true,
       lastLoginAt: now,
     ),
     LoginProvider.icourse => Account(
@@ -244,20 +273,37 @@ Future<Account> activateProfileSessions(Account account) async {
 
   if (current.hasXlfAccount && current.password.isNotEmpty) {
     final alreadySignedIn =
-        XlfClient.instance.currentUsername == current.xlfLoginUsername;
+        XlfClient.instance.currentUsername == current.xlfLoginUsername &&
+        XlfClient.instance.matchesCurrentXlfUser(
+          userId: current.userId,
+          schoolId: current.schoolId,
+        );
     if (!alreadySignedIn) {
       try {
         final result = await XlfClient.instance.login(
           current.xlfLoginUsername,
           current.password,
           source: LoginSource.auto,
+          // 同名账号可能对应多个学籍，必须回到档案保存的那一个。
+          preferredUserId: current.userId,
+          preferredSchoolId: current.schoolId,
         );
+        final expectedId = current.userId?.trim() ?? '';
+        final actualId = result.userId.trim();
+        if (expectedId.isNotEmpty &&
+            actualId.isNotEmpty &&
+            expectedId != actualId) {
+          // 凭据登录到了另一个同名账号：清掉会话，避免展示对方的数据。
+          await XlfClient.instance.clearSession();
+          throw const XlfException('登录到的星立方账号与档案不一致，请重新绑定该账号');
+        }
         current = current.copyWith(
           schoolName: result.schoolName,
           className: result.className,
           userId: result.userId,
           schoolId: result.schoolId,
           classId: result.classId,
+          xlfIdentityConfirmed: true,
           lastLoginAt: DateTime.now().millisecondsSinceEpoch,
         );
         current = await AccountStore.instance.addOrUpdate(current);

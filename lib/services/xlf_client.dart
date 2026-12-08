@@ -86,11 +86,13 @@ class XlfClient {
   String? _username;
   String? _password;
 
-  /// 登录时平台返回的学校 / 班级。
+  /// 登录时平台返回的学校 / 班级 / 用户 ID。
   ///
-  /// 微信端登录需要用它选择班级（`classId_schoolId`）。
+  /// 微信端登录需要用它选择班级（`classId_schoolId`）。用户 ID 还用于区分
+  /// 同名甚至同密码的不同学生，不能只看登录名。
   String? _schoolId;
   String? _classId;
+  String? _userId;
 
   /// 移动版报告传输层；与桌面版会话分开维护。
   MobileReportClient? _mobileClient;
@@ -122,6 +124,36 @@ class XlfClient {
 
   /// 当前登录账号。
   String? get currentUsername => _username;
+
+  /// 当前登录账号的平台用户 ID / 学校 ID（登录成功后才有）。
+  String? get currentUserId => _userId;
+  String? get currentSchoolId => _schoolId;
+
+  /// 可用于隔离离线缓存的稳定身份；缺少平台 ID 时退回登录名。
+  String get currentCacheIdentity {
+    final id = _userId?.trim() ?? '';
+    if (id.isEmpty) return _username ?? '';
+    final school = _schoolId?.trim() ?? '';
+    return school.isEmpty ? 'id:$id' : 'school:$school:$id';
+  }
+
+  /// 当前会话是否属于指定的星立方用户。
+  ///
+  /// [userId] 为空表示调用方无法提供 ID，此时只能由调用方再用登录名兜底。
+  bool matchesCurrentXlfUser({String? userId, String? schoolId}) {
+    final targetId = userId?.trim() ?? '';
+    if (targetId.isEmpty) return _username != null;
+    final currentId = _userId?.trim() ?? '';
+    if (currentId.isEmpty || currentId != targetId) return false;
+    final targetSchool = schoolId?.trim() ?? '';
+    final currentSchool = _schoolId?.trim() ?? '';
+    if (targetSchool.isNotEmpty &&
+        currentSchool.isNotEmpty &&
+        targetSchool != currentSchool) {
+      return false;
+    }
+    return true;
+  }
 
   /// 初始化（可重复调用以重置网络层）。
   void init() {
@@ -167,6 +199,7 @@ class XlfClient {
     _password = null;
     _schoolId = null;
     _classId = null;
+    _userId = null;
     _mobileClient = null;
     _lockedUsername = null;
     _lockedMessage = null;
@@ -305,6 +338,9 @@ class XlfClient {
           username,
           storedPassword,
           source: LoginSource.sessionRecovery,
+          // 同名账号可能对应多个学籍，必须回到当前会话原本的学籍。
+          preferredUserId: _userId,
+          preferredSchoolId: _schoolId,
         );
         AppLog.instance.info('会话已自动恢复');
         return null;
@@ -319,6 +355,9 @@ class XlfClient {
       } on XlfAuthException {
         _credentialsRejected = true;
         AppLog.instance.warn('保存的密码已失效，需要重新输入');
+      } on XlfAccountSelectionRequiredException {
+        // 旧档案无法确定学籍：交给用户重新登录并选择，不能静默换一个。
+        return const XlfSessionExpiredException('该账号对应多个学籍，请重新登录并选择');
       } on XlfException catch (e) {
         // 网络 / 平台格式异常：不要误报成密码错误，交给页面重试。
         AppLog.instance.warn(
@@ -351,7 +390,13 @@ class XlfClient {
       }
       try {
         // 用户在恢复对话框里重新输入密码：来源记为 manual。
-        await login(username, password, source: LoginSource.manual);
+        await login(
+          username,
+          password,
+          source: LoginSource.manual,
+          preferredUserId: _userId,
+          preferredSchoolId: _schoolId,
+        );
         await _persistRefreshedPassword(username, password);
         return const XlfReauthResult.success();
       } on XlfSessionExpiredException {
@@ -438,15 +483,38 @@ class XlfClient {
   /// 原会话 Cookie 会被完整恢复，数据抓取继续可用。
   ///
   /// [source] 只用于统计（事件属性），不影响登录行为。
+  ///
+  /// 同一登录名和密码可能对应多个学籍。此时：
+  /// - 调用方已通过 [selection] 指定学籍（用户在选择框里选过）时直接使用；
+  /// - 自动登录 / 切换账号通过 [preferredUserId]（可带 [preferredSchoolId]）
+  ///   指定档案原本的学籍，绝不再取平台返回的第一个；
+  /// - 其余情况抛出 [XlfAccountSelectionRequiredException]，由界面让用户选择。
+  ///
+  /// [forceIdentitySelection] 用于升级迁移：即使档案已经保存了用户 ID，
+  /// 也忽略它，只要平台返回多个学籍就要求用户确认一次（修复旧版本写错
+  /// 学籍的档案）。它不会改变密码校验或登录表单的提交方式。
   Future<LoginResult> login(
     String username,
     String password, {
     LoginSource source = LoginSource.manual,
+    XlfLoginCandidate? selection,
+    String? preferredUserId,
+    String? preferredSchoolId,
+    bool forceIdentitySelection = false,
   }) {
     // 在入队时记录会话代数：排队期间若发生登出，本次登录必须作废。
     final generation = _sessionGeneration;
     final future = _loginQueue.then(
-      (_) => _doLogin(username, password, generation, source),
+      (_) => _doLogin(
+        username,
+        password,
+        generation,
+        source,
+        selection: selection,
+        preferredUserId: preferredUserId,
+        preferredSchoolId: preferredSchoolId,
+        forceIdentitySelection: forceIdentitySelection,
+      ),
     );
     _loginQueue = future.then<void>((_) {}, onError: (_) {});
     return future;
@@ -456,8 +524,12 @@ class XlfClient {
     String username,
     String password,
     int generation,
-    LoginSource source,
-  ) async {
+    LoginSource source, {
+    XlfLoginCandidate? selection,
+    String? preferredUserId,
+    String? preferredSchoolId,
+    bool forceIdentitySelection = false,
+  }) async {
     // 入队后已被登出：直接放弃，不触碰当前会话。
     if (generation != _sessionGeneration) {
       throw const XlfSessionExpiredException();
@@ -480,24 +552,47 @@ class XlfClient {
       final encPass = AesCrypto.instance.encrypt(password);
 
       // 3. 通过 DWR 查询学校/班级信息（同时校验账号密码）。
-      final unit = await _dwrFindUnitOrClass(
+      //    同一账号可能返回多个学籍，必须逐个解析而不能只取第一个。
+      final units = await _dwrFindUnitOrClass(
         encName,
         encPass,
         loginRequest: true,
       );
-      final unitFailure = loginFailureFromUnit(unit);
-      if (unitFailure != null) {
-        if (unitFailure is XlfAccountLockedException) {
-          _noteLocked(username, unitFailure.message);
+      final candidates = <XlfLoginCandidate>[
+        for (final unit in units)
+          if (((unit['userId'] as num?)?.toString() ?? '').isNotEmpty)
+            XlfLoginCandidate(
+              schoolId: (unit['schoolId'] as num?)?.toString() ?? '',
+              classId: (unit['classId'] as num?)?.toString() ?? '',
+              userId: (unit['userId'] as num?)?.toString() ?? '',
+              schoolName: (unit['schoolName'] as String?) ?? '',
+              className: (unit['className'] as String?) ?? '',
+            ),
+      ];
+      if (candidates.isEmpty) {
+        final unitFailure = loginFailureFromUnit(
+          units.isNotEmpty ? units.first : const <String, dynamic>{},
+        );
+        if (unitFailure != null) {
+          if (unitFailure is XlfAccountLockedException) {
+            _noteLocked(username, unitFailure.message);
+          }
+          throw unitFailure;
         }
-        throw unitFailure;
+        throw const XlfException('平台未返回学籍信息，请稍后重试');
       }
 
-      final schoolId = (unit['schoolId'] as num?)?.toString() ?? '';
-      final classId = (unit['classId'] as num?)?.toString() ?? '';
-      final userId = (unit['userId'] as num?)?.toString() ?? '';
-      final schoolName = (unit['schoolName'] as String?) ?? '';
-      final className = (unit['className'] as String?) ?? '';
+      final chosen = _selectLoginCandidate(
+        candidates,
+        selection: selection,
+        preferredUserId: forceIdentitySelection ? null : preferredUserId,
+        preferredSchoolId: forceIdentitySelection ? null : preferredSchoolId,
+      );
+      final schoolId = chosen.schoolId;
+      final classId = chosen.classId;
+      final userId = chosen.userId;
+      final schoolName = chosen.schoolName;
+      final className = chosen.className;
 
       // 4. 提交登录表单（Acegi），成功后重定向到首页。
       final resp = await _postForm(
@@ -564,6 +659,7 @@ class XlfClient {
       _password = password;
       _schoolId = schoolId;
       _classId = classId;
+      _userId = userId;
       _mobileClient = null;
       _lockedUsername = null;
       _lockedMessage = null;
@@ -603,29 +699,33 @@ class XlfClient {
       // 登录失败：回滚会话 Cookie，当前账号不受影响。
       // 若期间已登出，则不能回滚（那会把刚清掉的会话又恢复出来）。
       final durationMs = DateTime.now().difference(startedAt).inMilliseconds;
-      AppLog.instance.log(
-        e is XlfAuthException || e is XlfAccountLockedException
-            ? AppLogLevel.warn
-            : AppLogLevel.error,
-        '登录失败',
-        attributes: {
-          'type': e.runtimeType.toString(),
-          'duration_ms': durationMs,
-        },
-      );
-      // 登出导致的作废不是真正的失败：只留在本机日志，不污染登录失败率。
-      if (e is! XlfSessionExpiredException) {
-        unawaited(
-          TelemetryService.instance.capture(
-            'Login Failed',
-            properties: {
-              'source': source.value,
-              'reason': loginFailureReason(e),
-              'error_type': e.runtimeType.toString(),
-              'duration_ms': durationMs,
-            },
-          ),
+      // 需要用户选择学籍不是失败：不写「登录失败」日志，也不计入失败率。
+      final needsSelection = e is XlfAccountSelectionRequiredException;
+      if (!needsSelection) {
+        AppLog.instance.log(
+          e is XlfAuthException || e is XlfAccountLockedException
+              ? AppLogLevel.warn
+              : AppLogLevel.error,
+          '登录失败',
+          attributes: {
+            'type': e.runtimeType.toString(),
+            'duration_ms': durationMs,
+          },
         );
+        // 登出导致的作废不是真正的失败：只留在本机日志，不污染登录失败率。
+        if (e is! XlfSessionExpiredException) {
+          unawaited(
+            TelemetryService.instance.capture(
+              'Login Failed',
+              properties: {
+                'source': source.value,
+                'reason': loginFailureReason(e),
+                'error_type': e.runtimeType.toString(),
+                'duration_ms': durationMs,
+              },
+            ),
+          );
+        }
       }
       final cookies = previousCookies;
       if (cookies != null && generation == _sessionGeneration) {
@@ -635,8 +735,61 @@ class XlfClient {
     }
   }
 
+  /// 在平台返回的多个学籍中选出本次要登录的一个。
+  ///
+  /// 这里的原则是「绝不猜」：用户选过就只认所选；自动登录只认档案保存的
+  /// 用户 ID；两者都没有且存在多个学籍时，必须让界面提示用户选择。
+  XlfLoginCandidate _selectLoginCandidate(
+    List<XlfLoginCandidate> candidates, {
+    XlfLoginCandidate? selection,
+    String? preferredUserId,
+    String? preferredSchoolId,
+  }) {
+    if (selection != null) {
+      final matches = candidates
+          .where(
+            (candidate) =>
+                candidate.userId == selection.userId &&
+                (selection.schoolId.isEmpty ||
+                    candidate.schoolId.isEmpty ||
+                    candidate.schoolId == selection.schoolId) &&
+                (selection.classId.isEmpty ||
+                    candidate.classId == selection.classId),
+          )
+          .toList();
+      if (matches.length == 1) return matches.single;
+      throw const XlfAuthException('所选学籍已失效，请重新登录后选择');
+    }
+
+    final targetId = preferredUserId?.trim() ?? '';
+    if (targetId.isNotEmpty) {
+      final matches = candidates
+          .where(
+            (candidate) => candidate.matches(
+              userId: targetId,
+              schoolId: preferredSchoolId,
+            ),
+          )
+          .toList();
+      if (matches.length == 1) return matches.single;
+      // 档案保存的学籍已经不在平台返回结果里（毕业 / 转学 / 旧版本写错）。
+      // 不能随便挑另一个，交给界面让用户确认并重新保存身份。
+      throw XlfAccountSelectionRequiredException(
+        candidates,
+        preferredUserIdMissing: true,
+      );
+    }
+
+    if (candidates.length > 1) {
+      throw XlfAccountSelectionRequiredException(candidates);
+    }
+    return candidates.single;
+  }
+
   /// DWR 调用：查询用户学校/班级信息。
-  Future<Map<String, dynamic>> _dwrFindUnitOrClass(
+  ///
+  /// 返回该账号对应的全部学籍；同一登录名/密码可能同时命中多个学部。
+  Future<List<Map<String, dynamic>>> _dwrFindUnitOrClass(
     String encName,
     String encPass, {
     bool loginRequest = false,
@@ -652,7 +805,7 @@ class XlfClient {
       page: '/tqweb/login.jsp',
       loginRequest: loginRequest,
     );
-    return _parseDwrReply(text);
+    return _parseDwrReplyList(text);
   }
 
   /// DWR 调用：设置当前要查看的考试（返回是否允许查看）。
@@ -753,8 +906,11 @@ class XlfClient {
     );
   }
 
-  /// 解析 DWR 响应中的对象（DWR 返回的是 JS 对象字面量，需先转为 JSON）。
-  Map<String, dynamic> _parseDwrReply(String text) {
+  /// 解析 DWR 响应中的对象列表（DWR 返回的是 JS 对象字面量，需先转为 JSON）。
+  ///
+  /// `findUnitOrClassMessage` 可能一次返回多个学籍，因此这里保留整个数组，
+  /// 由调用方决定是让用户选择还是按档案身份匹配，不能只取第一个。
+  List<Map<String, dynamic>> _parseDwrReplyList(String text) {
     const marker = 'handleCallback("0","0",';
     var start = text.indexOf(marker);
     var markerLen = marker.length;
@@ -775,8 +931,17 @@ class XlfClient {
     }
     final jsonStr = _jsToJson(text.substring(jsonStart, jsonEnd + 1));
     try {
-      final list = jsonDecode(jsonStr) as List;
-      return list.first as Map<String, dynamic>;
+      final decoded = jsonDecode(jsonStr);
+      if (decoded is List) {
+        return [
+          for (final item in decoded)
+            if (item is Map) item.cast<String, dynamic>(),
+        ];
+      }
+      if (decoded is Map) {
+        return [decoded.cast<String, dynamic>()];
+      }
+      throw const FormatException('DWR 响应不是对象');
     } catch (_) {
       // DWR 的 JS 字面量可能包含尚未支持的写法（如 other 形式的 new Date），
       // 统一转换为友好提示，避免把 FormatException 原文抛到界面上。
