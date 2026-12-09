@@ -20,6 +20,8 @@ https://myxlf.helloswx.top/
             └── MyXLF-1.2.3.apk             # 通用包（过渡期，兼容旧客户端）
 ```
 
+根路径 `/` 的下载主页由独立 Worker 提供，不占用 R2 对象空间；源码在 [`site/`](../site/)，维护与部署步骤见 [`docs/site.md`](site.md)。
+
 IPA、AAB、Windows / macOS / Linux 压缩包不占 R2 空间，继续作为 GitHub Release 资产发布。版本化目录以构建标识命名并使用长期缓存，`manifest.json` 使用 60 秒缓存；客户端请求时还会附加时间戳参数，避免 CDN 返回旧版本。
 
 ## 清单格式

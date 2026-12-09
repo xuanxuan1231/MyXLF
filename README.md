@@ -4,7 +4,7 @@
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/xuanxuan1231/MyXLF/releases/latest) 下载，或者通过 [蓝奏云 (密码 5cfc)](https://wwasj.lanzouu.com/b01i5y6dji) 下载。Android 客户端支持应用内更新，更新源为 Cloudflare R2 上的 `manifest.json`（见 [docs/updates.md](docs/updates.md)）。
+访问 **[myxlf.helloswx.top](https://myxlf.helloswx.top/)** 下载主页，或从 [GitHub Releases](https://github.com/xuanxuan1231/MyXLF/releases/latest)、[蓝奏云 (密码 5cfc)](https://wwasj.lanzouu.com/b01i5y6dji) 下载。Android 客户端支持应用内更新，更新源为 Cloudflare R2 上的 `manifest.json`（见 [docs/updates.md](docs/updates.md)）。下载主页的维护方式见 [docs/site.md](docs/site.md)。
 
 ## 本地开发
 
@@ -94,7 +94,7 @@ Web 端的「保存到相册」会改为浏览器下载，「分享」优先使�
    - `MyXLF-<version>-linux-x64.tar.gz`：Linux x64 应用压缩包
    - `manifest.json`：多平台更新清单
    - `SHA256SUMS-<version>-{android,ios,windows,macos,linux}.txt`：校验文件
-4. Release 创建后，只把 Android APK（通用包 + 按 ABI 拆分包）与更新清单上传到 Cloudflare R2；其他平台产物继续由 GitHub Release 托管。
+4. Release 创建后，只把 Android APK（通用包 + 按 ABI 拆分包）与更新清单上传到 Cloudflare R2；其他平台产物继续由 GitHub Release 托管。根路径的下载主页由独立 Worker 提供，不占用 R2 空间。
 
 也可以进入 **Actions → Release → Run workflow** 手动触发；版本号留空时使用 `pubspec.yaml` 中的版本。手动触发时可设置：
 

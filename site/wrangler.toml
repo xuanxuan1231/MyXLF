@@ -1,0 +1,11 @@
+name = "myxlf-home"
+main = "worker.js"
+compatibility_date = "2026-06-01"
+
+# Wrangler 默认就把 .html 当作 Text 模块打包；index.html 会因此内嵌进 Worker，
+# 不需要写入 R2。
+
+# 只接管根路径；其他路径继续由 R2 自定义域名直接提供。
+[[routes]]
+pattern = "myxlf.helloswx.top/"
+zone_name = "helloswx.top"
