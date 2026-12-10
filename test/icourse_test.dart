@@ -221,6 +221,80 @@ void main() {
       expect(content.feedback, contains('• 第一条'));
     });
 
+    test('真实平台：从解析【答案】还原未选中的正确选项', () {
+      // 站点只给学生选中的选项加 correct / incorrect 类；未选中的正确项
+      // 没有类名，只能从解析里的【答案】读取。
+      const html = r'''
+<div class="que multichoice_cn partiallycorrect">
+  <div class="info"><div class="state">部分正确</div><div class="grade">得分 4.00/8.00 分</div></div>
+  <div class="content">
+    <div class="formulation">
+      <div class="qtext">下列说法正确的是（ ）</div>
+      <div class="answer">
+        <div class="r0"><input type="checkbox" checked="checked" disabled="disabled" /><div><span>A. 甲</span></div></div>
+        <div class="r1 correct"><input type="checkbox" checked="checked" disabled="disabled" /><div><span>B. 乙</span></div></div>
+        <div class="r0 correct"><input type="checkbox" checked="checked" disabled="disabled" /><div><span>C. 丙</span></div></div>
+        <div class="r1"><input type="checkbox" disabled="disabled" /><div><span>D. 丁</span></div></div>
+      </div>
+    </div>
+    <div class="outcome"><div class="feedback">
+      <div class="generalfeedback"><p>【答案】ABC</p><p>【详解】略。</p></div>
+    </div></div>
+  </div>
+</div>
+''';
+      final content = IcourseQuestionContent.fromHtml(
+        html,
+        type: 'multichoice_cn',
+      );
+      expect(content.options, hasLength(4));
+      expect(content.correctOptionLabels, 'A、B、C');
+      expect(content.myOptionLabels, 'A、B、C');
+      expect(content.options[0].isSelectedWrong, isFalse);
+      expect(content.options[3].correct, isFalse);
+      expect(content.options[0].label, 'A');
+      expect(content.options[0].body, '甲');
+      final question = IcourseQuestion(
+        slot: 1,
+        type: 'multichoice_cn',
+        questionNumber: '1',
+        html: html,
+        stateClass: 'partiallycorrect',
+        mark: 4,
+        maxMark: 8,
+      );
+      expect(question.typeLabel, '选择题');
+    });
+
+    test('真实平台：图片选项保留图片而不是只剩字母', () {
+      const html = r'''
+<div class="que multichoice_cn correct">
+  <div class="content">
+    <div class="formulation">
+      <div class="qtext">哪幅图正确？</div>
+      <div class="answer">
+        <div class="r0"><input type="checkbox" disabled="disabled" /><span class="answernumber">A. </span><div><p><img src="https://icourse.pkuschool.edu.cn/pluginfile.php/1/question/answer/2/1/a.jpg" alt="图 A" /></p></div></div>
+        <div class="r1 correct"><input type="checkbox" checked="checked" disabled="disabled" /><span class="answernumber">B. </span><div><p><img src="https://icourse.pkuschool.edu.cn/pluginfile.php/1/question/answer/2/1/b.jpg" alt="图 B" /></p><span class="ms-1"><i class="icon fa-regular fa-circle-check" title="正确"></i></span></div></div>
+      </div>
+    </div>
+    <div class="outcome"><div class="feedback"><div class="generalfeedback"><p>【答案】B</p></div><div class="rightanswer">正确答案是：, </div></div></div>
+  </div>
+</div>
+''';
+      final content = IcourseQuestionContent.fromHtml(
+        html,
+        type: 'multichoice_cn',
+      );
+      expect(content.options, hasLength(2));
+      expect(content.options[0].text, contains('⟦IMG:'));
+      expect(content.options[1].text, contains('⟦IMG:'));
+      expect(content.options[1].label, 'B');
+      expect(content.options[1].correct, isTrue);
+      expect(content.correctOptionLabels, 'B');
+      // rightanswer 只有标点时不应作为正确答案文本显示。
+      expect(content.correctAnswer, 'B');
+    });
+
     test('拖拽题：提取可用标记和反馈', () {
       const html = '''
 <div class="que ddmarker correct">

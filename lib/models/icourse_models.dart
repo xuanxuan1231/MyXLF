@@ -568,7 +568,23 @@ class IcourseAnswerOption {
   bool get isSelectedCorrect => selected && correct;
 
   bool get isSelectedWrong => selected && !correct;
+
+  /// 选项字母（A、B、C…）；没有字母前缀时为空字符串。
+  String get label {
+    final match = _optionLabelPattern.firstMatch(text);
+    return match?.group(1)?.toUpperCase() ?? '';
+  }
+
+  /// 去掉字母前缀后的选项正文，便于把字母单独做成徽标。
+  String get body {
+    final value = text.replaceFirst(_optionLabelPattern, '').trim();
+    return value.isEmpty ? text.trim() : value;
+  }
 }
+
+final RegExp _optionLabelPattern = RegExp(
+  r'^\s*([A-Za-z]|[0-9]{1,2})\s*[\.、:：\)）]\s*',
+);
 
 /// 排序题中某一项的位置状态。
 enum IcourseOrderingState { correct, partial, incorrect, neutral }
@@ -610,6 +626,20 @@ class IcourseQuestionContent {
 
   /// 选择题 / 判断题的完整选项，含「是否选中」「是否正确」。
   final List<IcourseAnswerOption> options;
+
+  /// 我的选项字母（如 `B、C`）；没有选项时为空字符串。
+  String get myOptionLabels => options
+      .where((option) => option.selected)
+      .map((option) => option.label)
+      .where((label) => label.isNotEmpty)
+      .join('、');
+
+  /// 正确选项字母（如 `A、B、C`）；没有选项时为空字符串。
+  String get correctOptionLabels => options
+      .where((option) => option.correct)
+      .map((option) => option.label)
+      .where((label) => label.isNotEmpty)
+      .join('、');
 
   /// 排序题中「我的顺序」，按页面显示顺序保存。
   final List<IcourseOrderingItem> orderingItems;
@@ -667,13 +697,15 @@ class IcourseQuestionContent {
         final isChoiceRow =
             child.classes.contains('r0') || child.classes.contains('r1');
         if (!isChoiceRow) continue;
-        final text = _textOfClean(child);
+        final text = _textOfOptionContent(child);
         if (text.isEmpty) continue;
+        final classes = child.classes;
         options.add(
           IcourseAnswerOption(
             text: text,
             selected: child.querySelector('input[checked]') != null,
-            correct: child.classes.contains('correct'),
+            correct:
+                classes.contains('correct') || _hasCorrectFeedbackIcon(child),
           ),
         );
       }
@@ -797,6 +829,11 @@ class IcourseQuestionContent {
       }
     }
 
+    // 平台只在「学生选中的」选项上加 correct / incorrect 类，未选中的正确
+    // 选项不会标记；图片选项的 .rightanswer 又只有一串逗号。因此优先从
+    // 解析反馈里的「【答案】A、B、C」还原正确选项，再回退到选项类名。
+    final answerLetters = _answerLettersOf(doc);
+
     var correctAnswer = '';
     if (correctOrder.isNotEmpty) {
       correctAnswer = _numbered(correctOrder);
@@ -804,12 +841,30 @@ class IcourseQuestionContent {
       correctAnswer = _stripAnswerPrefix(
         _textOfMath(doc.querySelector('.rightanswer')),
       );
+      if (!RegExp(r'[A-Za-z0-9\u4e00-\u9fa5]').hasMatch(correctAnswer)) {
+        correctAnswer = '';
+      }
+    }
+    if (answerLetters.isNotEmpty &&
+        options.every((o) => o.label.isNotEmpty) &&
+        answerLetters.every((l) => options.any((o) => o.label == l))) {
+      final inferred = [
+        for (final option in options)
+          IcourseAnswerOption(
+            text: option.text,
+            selected: option.selected,
+            correct: answerLetters.contains(option.label),
+          ),
+      ];
+      options
+        ..clear()
+        ..addAll(inferred);
     }
     if (correctAnswer.isEmpty && options.isNotEmpty) {
       correctAnswer = options
           .where((option) => option.correct)
-          .map((option) => option.text)
-          .join('\n');
+          .map((option) => option.label.isNotEmpty ? option.label : option.body)
+          .join('、');
     }
     // 部分测验只为正确选项加了图标，没有把 correct 类放在选项行上；
     // 也有站点只在 .rightanswer 中给出答案。这里把文本答案反推回选项，
@@ -951,20 +1006,24 @@ class IcourseCourseDetail {
 
 /// 中文题型名。
 String icourseQuestionTypeLabel(String type) {
-  return switch (type) {
-    'multichoice' => '选择题',
-    'truefalse' => '判断题',
+  // 站点会为本地化题型加上 `_cn` / `_cnd` 后缀（如 `multichoice_cn`），
+  // 展示前先归一化，避免界面直接露出题库内部名称。
+  var normalized = type.trim().toLowerCase();
+  normalized = normalized.replaceFirst(RegExp(r'_(cn|china)(d)?$'), '');
+  if (normalized.contains('multichoice') ||
+      normalized.contains('multianswer') ||
+      normalized.contains('truefalse')) {
+    return normalized.contains('truefalse') ? '判断题' : '选择题';
+  }
+  return switch (normalized) {
     'shortanswer' => '填空题',
     'numerical' => '数值题',
-    'calculated' => '计算题',
-    'calculatedmulti' => '计算题',
-    'calculatedsimple' => '计算题',
+    'calculated' || 'calculatedmulti' || 'calculatedsimple' => '计算题',
     'essay' => '简答题',
     'match' => '匹配题',
     'cloze' => '完形填空题',
     'gapselect' => '选词填空题',
-    'dragdropinto' => '拖拽题',
-    'draganddrop' => '拖拽题',
+    'dragdropinto' || 'draganddrop' || 'ddwtos' || 'ddmarker' => '拖拽题',
     'ordering' => '排序题',
     'description' => '说明',
     'random' => '随机题',
@@ -977,7 +1036,10 @@ String icourseQuestionTypeLabel(String type) {
 // ---------------------------------------------------------------------------
 
 bool _isChoiceQuestion(String type) {
-  return type == 'multichoice' || type == 'truefalse';
+  final normalized = type.trim().toLowerCase();
+  return normalized.contains('multichoice') ||
+      normalized.contains('truefalse') ||
+      normalized.contains('multianswer');
 }
 
 bool _looksLikeChoiceList(dom.Element answer) {
@@ -1121,6 +1183,62 @@ String _textOfClean(dom.Element? element) {
   _stripHidden(clone);
   _injectMath(clone);
   return _normalizeText(_renderNodeInline(clone));
+}
+
+/// 选择题选项的文本提取：保留选项图片，去掉状态图标。
+///
+/// 图片型选项如果直接丢弃 `<img>`，四个选项会变成只剩「A. B. C. D.」，
+/// 因此这里保留图片；字母前缀由 `IcourseAnswerOption.label` 单独解析。
+String _textOfOptionContent(dom.Element element) {
+  final clone = element.clone(true);
+  for (final node in clone.querySelectorAll('i.icon, img.icon, .icon')) {
+    node.remove();
+  }
+  _stripHidden(clone);
+  _injectMath(clone);
+  return _normalizeText(_renderNodeInline(clone));
+}
+
+/// 判断选项行是否带有平台给出的「正确」图标（未选中的正确选项常只有它）。
+bool _hasCorrectFeedbackIcon(dom.Element element) {
+  for (final icon in element.querySelectorAll('i, span')) {
+    final classes = icon.classes;
+    if (!classes.contains('icon')) continue;
+    if (classes.contains('fa-circle-check')) return true;
+    final title = icon.attributes['title']?.trim() ?? '';
+    final label = icon.attributes['aria-label']?.trim() ?? '';
+    if (title == '正确' || label == '正确') return true;
+  }
+  return false;
+}
+
+/// 从解析反馈中读取正确选项字母（如 `【答案】ABC`、`【答案】B、C`）。
+///
+/// 平台的回顾 HTML 只给「学生选中的」选项加 correct / incorrect 类，
+/// 未选中的正确选项没有类名；解析区里的【答案】才是完整的正确选项。
+Set<String> _answerLettersOf(dom.Document doc) {
+  final sources = [
+    _textOfMath(doc.querySelector('.generalfeedback')),
+    _textOfMath(doc.querySelector('.specificfeedback')),
+    _textOfMath(doc.querySelector('.rightanswer')),
+  ];
+  for (final source in sources) {
+    if (source.isEmpty) continue;
+    final match = RegExp(
+      r'(?:【答案】|正确答案(?:是|为)?\s*[:：]?)\s*'
+      r'([A-Za-z](?:\s*[、,，/&]?\s*[A-Za-z])*)',
+    ).firstMatch(source);
+    if (match == null) continue;
+    final letters = match
+        .group(1)!
+        .replaceAll(RegExp(r'[^A-Za-z]'), '')
+        .toUpperCase()
+        .split('')
+        .where((value) => value.trim().isNotEmpty)
+        .toSet();
+    if (letters.isNotEmpty && letters.length <= 10) return letters;
+  }
+  return const <String>{};
 }
 
 /// 块级文本提取，同时把 MathJax / TeX filter 的产物还原成公式文本。

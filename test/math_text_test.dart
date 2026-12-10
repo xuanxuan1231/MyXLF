@@ -1,6 +1,8 @@
-import 'package:flutter/material.dart';
+import 'dart:convert';
+
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:xlf/models/icourse_models.dart';
 import 'package:xlf/widgets/math_text.dart';
 
@@ -46,6 +48,29 @@ void main() {
           .first,
     );
     expect(rich.text.toPlainText(), '重点 和 code');
+  });
+
+  testWidgets('点击题目图片时在 material_ui 应用内能打开预览对话框', (tester) async {
+    final payload = base64Url.encode(
+      utf8.encode(
+        jsonEncode({'src': 'https://example.com/question.png', 'alt': '题目图'}),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: MathText('⟦IMG:$payload⟧'))),
+    );
+
+    // 修复前 MathText 使用 flutter/material 的 showDialog，而应用根节点
+    // 由 material_ui 的 MaterialApp 提供本地化，点击图片会因找不到
+    // MaterialLocalizations 直接抛出空值异常。
+    final imageTap = tester
+        .widget<GestureDetector>(find.byType(GestureDetector).first)
+        .onTap;
+    expect(imageTap, isNotNull);
+    imageTap!();
+    // showDialog 会在回调内同步查找 MaterialLocalizations，因此不 pump
+    // 也能捕获修复前缺失本地化导致的空值异常。
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('MathText 能解析真实平台常见公式', (tester) async {

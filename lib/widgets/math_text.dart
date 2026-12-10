@@ -1,7 +1,7 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// 混合普通文本、LaTeX 与题目图片的文本组件。
 ///
@@ -18,6 +18,7 @@ class MathText extends StatelessWidget {
     this.maxLines,
     this.overflow = TextOverflow.clip,
     this.resolveImageUrl,
+    this.imageAlignment = Alignment.center,
   });
 
   final String text;
@@ -28,6 +29,9 @@ class MathText extends StatelessWidget {
 
   /// 把题目里的相对图片地址转换成可访问的地址（通常要补上 wstoken）。
   final String Function(String url)? resolveImageUrl;
+
+  /// 独立成块的图片对齐方式；选项图左对齐更符合列表排布。
+  final Alignment imageAlignment;
 
   @override
   Widget build(BuildContext context) {
@@ -73,6 +77,7 @@ class MathText extends StatelessWidget {
               (blocks[i] as _ImageExpression).marker,
               baseStyle,
               resolveImageUrl,
+              imageAlignment,
             )
           else
             _MathBlock(
@@ -265,13 +270,15 @@ Widget _buildImageBlock(
   String marker,
   TextStyle style,
   String Function(String url)? resolveImageUrl,
+  Alignment alignment,
 ) {
   final payload = marker.substring(5, marker.length - 1);
   final image = _decodeImageMarker(payload);
   if (image == null) return Text(marker, style: style);
   return Padding(
     padding: const EdgeInsets.symmetric(vertical: 6),
-    child: Center(
+    child: Align(
+      alignment: alignment,
       child: _QuestionImage(
         src: image.$1,
         alt: image.$2,
@@ -358,7 +365,9 @@ class _QuestionImage extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 280, maxHeight: 320),
+        // 题目配图（尤其是选项图）在宽屏上过小会看不清坐标与标注，
+        // 这里放宽上限；窄屏仍由父级约束自动收缩。
+        constraints: const BoxConstraints(maxWidth: 460, maxHeight: 420),
         child: GestureDetector(
           onTap: () {
             showDialog<void>(
