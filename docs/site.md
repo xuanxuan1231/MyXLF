@@ -23,13 +23,15 @@ myxlf/
 ## 页面行为
 
 - 打开页面后请求 `manifest.json?t=<时间戳>`，显示最新稳定版版本号、发布日期和安装包大小。
+- 根据浏览器信息识别当前系统：Android、iOS / iPadOS、Windows、macOS、Linux；识别失败时显示全部平台供手动选择。
+- 主下载按钮按系统指向对应安装包：Android 为 APK、iOS 为 IPA、Windows / macOS 为 ZIP、Linux 为 TAR.GZ。桌面端和 iOS 包由 GitHub Release 托管，Android APK 由 R2 托管。
 - Android 设备优先通过 `navigator.userAgentData.getHighEntropyValues(["architecture", "bitness"])` 探测 CPU 架构，失败时回退到 UA 字符串；识别到 `arm64-v8a`、`armeabi-v7a` 或 `x86_64` 时，主下载按钮直接指向对应的拆分 APK。
-- 无法识别架构时使用通用 APK；如果清单里没有通用包，则回退到 arm64-v8a，并在页面上提示。
-- 「选择其他 CPU 架构」始终列出 `platforms.android.abis` 中的全部安装包，并标记推荐项。
+- 无法识别 Android 架构时使用通用 APK；如果清单里没有通用包，则回退到 arm64-v8a，并在页面上提示。
+- 「选择其他 CPU 架构」只在 Android 设备上显示，列出 `platforms.android.abis` 中的全部安装包，并标记推荐项。
+- 桌面端也会读取架构，用于提示兼容性：Apple 芯片 Mac 需要 Rosetta，Windows ARM 依赖系统仿真，Linux ARM / 32 位系统可能无法运行 x64 构建。
 - 更新日志直接渲染清单里的 `release_notes`，支持标题、列表、粗体、行内代码和链接；不引入 Markdown 第三方库。
-- iOS / Windows / macOS / Linux 行读取清单里对应的 GitHub Release 地址；清单缺少该平台时显示「未发布」。
+- 「全部平台」列出清单里的所有平台，并给当前设备对应的行标记「本机」；清单缺少该平台时显示「未发布」。
 - 清单读取失败时，下载按钮回退到 GitHub Releases，页面仍可正常浏览。
-- 中国大陆网络下 Android APK 直接从 R2 下载，不依赖 GitHub；桌面端和 iOS 包仍由 GitHub Release 托管。
 
 ## 根路径映射
 
