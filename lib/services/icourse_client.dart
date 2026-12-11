@@ -50,6 +50,7 @@ class IcourseClient {
   );
 
   String? _token;
+  String? _privateToken;
   IcourseProfile? _profile;
   String? _lastError;
   bool _lastErrorIsAuth = false;
@@ -65,6 +66,15 @@ class IcourseClient {
 
   /// 当前 Web Service token，仅用于给 pluginfile 图片补鉴权参数。
   String? get token => _token;
+
+  /// 与 [token] 配对的私有 token，用于静默换取网页会话。
+  ///
+  /// 只会在刚刚完成登录时由 `launch.php` 返回；旧版本没有保存它时为空。
+  String? get privateToken => _privateToken;
+
+  /// 是否具备调用网页插件（例如评分复核）所需的完整凭证。
+  bool get canUseWebPlugin =>
+      (_token?.isNotEmpty ?? false) && (_privateToken?.isNotEmpty ?? false);
 
   IcourseProfile? get profile => _profile;
 
@@ -108,13 +118,24 @@ class IcourseClient {
 
   /// 直接采用 WebView 登录拿到的 token，并读取站点信息。
   ///
+  /// [privateToken] 为 `launch.php` 在刚登录时返回的私有 token；没有时
+  /// 网页插件功能（评分复核）会提示用户重新登录。
   /// token 无效时抛 [IcourseAuthException]，同时清空内存会话。
-  Future<IcourseProfile> adoptToken(String token) async {
+  Future<IcourseProfile> adoptToken(
+    String token, {
+    String? privateToken,
+  }) async {
     final value = token.trim();
     if (value.isEmpty) {
       throw const IcourseAuthException('未来学苑没有返回可用的访问令牌');
     }
+    final previousToken = _token;
+    final previousPrivateToken = _privateToken;
     _token = value;
+    final providedPrivateToken = (privateToken ?? '').trim();
+    _privateToken = providedPrivateToken.isNotEmpty
+        ? providedPrivateToken
+        : (previousToken == value ? previousPrivateToken : null);
     _profile = null;
     _lastError = null;
     _lastErrorIsAuth = false;
@@ -123,20 +144,24 @@ class IcourseClient {
       return await fetchSiteInfo();
     } catch (_) {
       _token = null;
+      _privateToken = null;
       _profile = null;
       rethrow;
     }
   }
 
   /// 用已保存的 token 恢复会话；没有 token 或已失效时返回 null。
-  Future<IcourseProfile?> restoreFromToken(String token) async {
+  Future<IcourseProfile?> restoreFromToken(
+    String token, {
+    String? privateToken,
+  }) async {
     final value = token.trim();
     if (value.isEmpty) {
       clearSession();
       return null;
     }
     try {
-      return await adoptToken(value);
+      return await adoptToken(value, privateToken: privateToken);
     } on IcourseException catch (e) {
       _lastError = e.message;
       _lastErrorIsAuth = e is IcourseAuthException;
@@ -147,6 +172,7 @@ class IcourseClient {
   /// 清除内存中的 token 与缓存。安全存储里的 token 由 `AccountStore` 管理。
   void clearSession() {
     _token = null;
+    _privateToken = null;
     _profile = null;
     _lastError = null;
     _lastErrorIsAuth = false;

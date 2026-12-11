@@ -176,6 +176,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         restoredIcourse =
             await IcourseClient.instance.restoreFromToken(
               account.icourseToken,
+              privateToken: account.icoursePrivateToken,
             ) !=
             null;
         if (restoredIcourse) {

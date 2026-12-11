@@ -102,6 +102,9 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
         if (!mounted) return;
         final enriched = defaultAccount.copyWith(
           icourseToken: authFailure ? '' : defaultAccount.icourseToken,
+          icoursePrivateToken: authFailure
+              ? ''
+              : defaultAccount.icoursePrivateToken,
           icourseUserId: icourse?.userId.toString(),
           icourseFullName: icourse?.fullName,
           icourseSiteUrl: icourse?.siteUrl,
@@ -212,6 +215,9 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
       if (!mounted) return;
       final enriched = defaultAccount.copyWith(
         icourseToken: icourseAuthFailure ? '' : defaultAccount.icourseToken,
+        icoursePrivateToken: icourseAuthFailure
+            ? ''
+            : defaultAccount.icoursePrivateToken,
         icourseUserId: icourse?.userId.toString(),
         icourseFullName: icourse?.fullName,
         icourseSiteUrl: icourse?.siteUrl,
@@ -307,6 +313,7 @@ class _BootstrapScreenState extends State<BootstrapScreen> {
     final startedAt = DateTime.now();
     final profile = await IcourseClient.instance.restoreFromToken(
       account.icourseToken,
+      privateToken: account.icoursePrivateToken,
     );
     if (profile != null) {
       IcourseTelemetry.sessionRestored(

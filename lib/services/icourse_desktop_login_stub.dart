@@ -1,6 +1,8 @@
 /// Web 构建下的桌面登录占位实现。
 library;
 
+import 'icourse_launch.dart';
+
 /// 当前平台是否支持桌面登录窗口。
 bool get icourseDesktopLoginSupported => false;
 
@@ -15,7 +17,7 @@ Future<IcourseDesktopLoginSession?> openIcourseDesktopLogin({
   required String launchUrl,
   required String loginFallbackUrl,
   required bool forceLogin,
-  required void Function(String token) onToken,
+  required void Function(IcourseLaunchToken token) onToken,
   required void Function(String message) onError,
   required void Function() onClosed,
 }) async {

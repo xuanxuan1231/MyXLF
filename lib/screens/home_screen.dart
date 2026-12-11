@@ -327,6 +327,7 @@ class _HomeScreenState extends State<HomeScreen> {
         final restoreStartedAt = DateTime.now();
         final profile = await IcourseClient.instance.restoreFromToken(
           widget.account.icourseToken,
+          privateToken: widget.account.icoursePrivateToken,
         );
         if (profile == null) {
           IcourseTelemetry.sessionRestoreFailed(

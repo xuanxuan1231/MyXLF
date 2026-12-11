@@ -53,6 +53,7 @@ class Account {
     this.lastLoginAt,
     this.icourseUsername = '',
     this.icourseToken = '',
+    this.icoursePrivateToken = '',
     this.icourseUserId,
     this.icourseFullName,
     this.icourseSiteUrl,
@@ -122,6 +123,13 @@ class Account {
   /// 与密码不同，token 可以直接复用；只要服务端没有撤销，应用启动后
   /// 无需再次登录，这也是 Moodle App 的做法。
   final String icourseToken;
+
+  /// 与 [icourseToken] 配对的私有 token（仅保存在内存中）。
+  ///
+  /// 由 `AccountStore` 写入系统安全存储，键名为
+  /// `icourse-private-token:<档案主键>`。用于静默换取网页会话，调用
+  /// `local_dispute` 等未开放 Web Service 的网页插件功能。
+  final String icoursePrivateToken;
 
   /// icourse 用户 ID。
   final String? icourseUserId;
@@ -224,6 +232,9 @@ class Account {
   /// 是否可以直接用已保存的 token 恢复 icourse 会话。
   bool get canRestoreIcourse => icourseToken.trim().isNotEmpty;
 
+  /// 是否保存了网页插件所需的私有 token。
+  bool get hasIcoursePrivateToken => icoursePrivateToken.trim().isNotEmpty;
+
   /// 未来学苑侧的展示名。
   ///
   /// Moodle 的 `username` 经常是一串数字（如 `23234`），直接展示没有意义；
@@ -272,6 +283,7 @@ class Account {
     int? lastLoginAt,
     String? icourseUsername,
     String? icourseToken,
+    String? icoursePrivateToken,
     String? icourseUserId,
     String? icourseFullName,
     String? icourseSiteUrl,
@@ -299,6 +311,9 @@ class Account {
           ? ''
           : (icourseUsername ?? this.icourseUsername),
       icourseToken: clearIcourse ? '' : (icourseToken ?? this.icourseToken),
+      icoursePrivateToken: clearIcourse || clearIcourseProfile
+          ? ''
+          : (icoursePrivateToken ?? this.icoursePrivateToken),
       icourseUserId: clearIcourse || clearIcourseProfile
           ? null
           : (icourseUserId ?? this.icourseUserId),

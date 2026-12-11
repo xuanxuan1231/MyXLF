@@ -11,14 +11,33 @@ String randomIcoursePassport() {
   return base64Url.encode(bytes).replaceAll('=', '');
 }
 
-/// 从 `myxlf://token=...`（或站点强制的其他 scheme）中取出 wstoken。
-String? icourseTokenFromLaunchUrl(String url) {
+/// 一次登录从 `myxlf://token=...` 中解析出的凭证。
+///
+/// 本站点的 payload 格式是 `siteid:::wstoken`；只有在刚刚完成登录时，
+/// Moodle 才会追加第三段 `privatetoken`，即
+/// `siteid:::wstoken:::privatetoken`。`privatetoken` 用于以后静默换取
+/// 网页会话（评分复核等网页插件功能），不会随网页会话过期而失效。
+class IcourseLaunchToken {
+  const IcourseLaunchToken({required this.token, this.privateToken});
+
+  final String token;
+  final String? privateToken;
+
+  bool get hasPrivateToken => (privateToken ?? '').trim().isNotEmpty;
+}
+
+/// 从 `myxlf://token=...`（或站点强制的其他 scheme）中解析登录凭证。
+IcourseLaunchToken? icourseLaunchTokenFromUrl(String url) {
   final match = RegExp(r'token=([^&#]+)').firstMatch(url);
   if (match == null) return null;
   return _decodeLaunchToken(match.group(1)!);
 }
 
-String? _decodeLaunchToken(String encoded) {
+/// 从 `myxlf://token=...` 中取出 wstoken。
+String? icourseTokenFromLaunchUrl(String url) =>
+    icourseLaunchTokenFromUrl(url)?.token;
+
+IcourseLaunchToken? _decodeLaunchToken(String encoded) {
   var value = Uri.decodeComponent(encoded).trim();
   if (value.isEmpty) return null;
   value = value.replaceAll('-', '+').replaceAll('_', '/');
@@ -27,8 +46,20 @@ String? _decodeLaunchToken(String encoded) {
   try {
     final decoded = utf8.decode(base64.decode(value));
     final parts = decoded.split(':::');
-    if (parts.length >= 2 && parts[1].isNotEmpty) return parts[1];
-    if (!decoded.contains(':::') && decoded.isNotEmpty) return decoded;
+    String? token;
+    String? privateToken;
+    if (parts.length >= 2 && parts[1].trim().isNotEmpty) {
+      token = parts[1].trim();
+      if (parts.length >= 3 && parts[2].trim().isNotEmpty) {
+        privateToken = parts[2].trim();
+      }
+    } else if (!decoded.contains(':::') && decoded.isNotEmpty) {
+      token = decoded.trim();
+    } else if (parts.isNotEmpty && parts[0].trim().isNotEmpty) {
+      token = parts[0].trim();
+    }
+    if (token == null || token.isEmpty) return null;
+    return IcourseLaunchToken(token: token, privateToken: privateToken);
   } catch (_) {
     // 不是合法的 base64 / token 时返回 null。
   }

@@ -183,6 +183,7 @@ class _LoginScreenState extends State<LoginScreen> {
       await _resolve(
         PendingProfileLogin.icourse(
           icourseToken: result.token,
+          icoursePrivateToken: result.privateToken,
           icourseProfile: result.profile,
         ),
         null,

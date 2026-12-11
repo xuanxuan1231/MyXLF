@@ -68,6 +68,10 @@ class AccountStore {
   /// icourse token 按「档案主键」隔离，避免与其他账号串用。
   static String _icourseTokenKey(String username) => 'icourse-token:$username';
 
+  /// 网页插件（评分复核）使用的私有 token，同样只写入安全存储。
+  static String _icoursePrivateTokenKey(String username) =>
+      'icourse-private-token:$username';
+
   final PasswordVault _vault;
 
   List<Account> _accounts = [];
@@ -145,9 +149,13 @@ class AccountStore {
 
       // icourse token 使用独立键名；和密码一样只保存在安全存储中。
       String? icourseToken;
+      String? icoursePrivateToken;
       if (account.icourseUsername.isNotEmpty || account.icourseConnected) {
         try {
           icourseToken = await _vault.read(_icourseTokenKey(account.username));
+          icoursePrivateToken = await _vault.read(
+            _icoursePrivateTokenKey(account.username),
+          );
         } catch (e) {
           _recordStorageError(e, '读取');
         }
@@ -179,6 +187,7 @@ class AccountStore {
         account.copyWith(
           password: resolvedPasswords[account.username] ?? '',
           icourseToken: icourseToken ?? '',
+          icoursePrivateToken: icoursePrivateToken ?? '',
         ),
       );
     }
@@ -247,6 +256,16 @@ class AccountStore {
         _recordStorageError(e, '保存');
       }
     }
+    if (account.icoursePrivateToken.isNotEmpty) {
+      try {
+        await _vault.write(
+          _icoursePrivateTokenKey(profileKey),
+          account.icoursePrivateToken,
+        );
+      } catch (e) {
+        _recordStorageError(e, '保存');
+      }
+    }
 
     // 首次添加视为默认账号；更新已有账号时保留其默认标记，
     // 避免重新登录已保存账号后默认账号被意外取消。
@@ -262,12 +281,29 @@ class AccountStore {
           saved.icourseUserId != null &&
           old.icourseUserId != null &&
           saved.icourseUserId != old.icourseUserId;
+      final tokenChangedWithoutPrivate =
+          saved.icoursePrivateToken.isEmpty &&
+          saved.icourseToken.isNotEmpty &&
+          old.icourseToken.isNotEmpty &&
+          saved.icourseToken != old.icourseToken;
+      if (rebind || tokenChangedWithoutPrivate) {
+        try {
+          await _vault.delete(_icoursePrivateTokenKey(profileKey));
+        } catch (e) {
+          _recordStorageError(e, '删除');
+        }
+      }
       var updated = old.copyWith(
         xlfUsername: saved.xlfUsername,
         password: saved.password.isEmpty ? old.password : saved.password,
         icourseToken: saved.icourseToken.isEmpty
             ? old.icourseToken
             : saved.icourseToken,
+        icoursePrivateToken: tokenChangedWithoutPrivate
+            ? ''
+            : (saved.icoursePrivateToken.isEmpty
+                  ? old.icoursePrivateToken
+                  : saved.icoursePrivateToken),
         icourseUsername: saved.icourseUsername.isEmpty
             ? old.icourseUsername
             : saved.icourseUsername,
@@ -318,6 +354,7 @@ class AccountStore {
     try {
       await _vault.delete(username);
       await _vault.delete(_icourseTokenKey(username));
+      await _vault.delete(_icoursePrivateTokenKey(username));
     } catch (e) {
       _recordStorageError(e, '删除');
     }
@@ -487,6 +524,7 @@ class AccountStore {
   Future<Account?> bindIcourseToken(
     String username, {
     required String token,
+    String? privateToken,
     required String icourseUsername,
     String? icourseUserId,
     String? icourseFullName,
@@ -506,8 +544,22 @@ class AccountStore {
       _lastBindingConflict = conflict;
       return null;
     }
+    final providedPrivateToken = (privateToken ?? '').trim();
+    final previous = _accounts[idx];
+    // 同一个 wstoken 的重新登录可能没有返回 privatetoken（站点复用旧 token），
+    // 此时旧配对仍然有效；换成新 token 时旧 privatetoken 必须失效。
+    final keepPreviousPrivate =
+        providedPrivateToken.isEmpty && previous.icourseToken == token;
     try {
       await _vault.write(_icourseTokenKey(username), token);
+      if (providedPrivateToken.isNotEmpty) {
+        await _vault.write(
+          _icoursePrivateTokenKey(username),
+          providedPrivateToken,
+        );
+      } else if (!keepPreviousPrivate) {
+        await _vault.delete(_icoursePrivateTokenKey(username));
+      }
     } catch (e) {
       _recordStorageError(e, '保存');
       return null;
@@ -515,6 +567,9 @@ class AccountStore {
     final updated = _accounts[idx].copyWith(
       icourseUsername: icourseUsername,
       icourseToken: token,
+      icoursePrivateToken: keepPreviousPrivate
+          ? previous.icoursePrivateToken
+          : providedPrivateToken,
       icourseUserId: icourseUserId,
       icourseFullName: icourseFullName,
       icourseSiteUrl: icourseSiteUrl,
@@ -655,11 +710,13 @@ class AccountStore {
     if (idx < 0) return null;
     try {
       await _vault.delete(_icourseTokenKey(username));
+      await _vault.delete(_icoursePrivateTokenKey(username));
     } catch (e) {
       _recordStorageError(e, '删除');
     }
     final updated = _accounts[idx].copyWith(
       icourseToken: '',
+      icoursePrivateToken: '',
       icourseConnected: false,
     );
     _accounts[idx] = updated;
@@ -677,6 +734,7 @@ class AccountStore {
     if (!_accounts[idx].hasXlfAccount) return null;
     try {
       await _vault.delete(_icourseTokenKey(username));
+      await _vault.delete(_icoursePrivateTokenKey(username));
     } catch (e) {
       _recordStorageError(e, '删除');
     }

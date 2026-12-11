@@ -475,13 +475,16 @@ void main() {
         password: 'star-secret',
         icourseUsername: 'student01',
         icourseToken: 'secret-token',
+        icoursePrivateToken: 'private-token',
         icourseConnected: true,
       );
       final json = account.toJson();
       expect(json['icourseUsername'], 'student01');
       expect(json['icourseConnected'], isTrue);
       expect(json.containsKey('icourseToken'), isFalse);
+      expect(json.containsKey('icoursePrivateToken'), isFalse);
       expect(jsonEncode(json), isNot(contains('secret-token')));
+      expect(jsonEncode(json), isNot(contains('private-token')));
     });
 
     test('绑定 token 写入独立安全存储键，解绑后删除', () async {
@@ -522,6 +525,46 @@ void main() {
       expect(cleared.icourseConnected, isFalse);
       expect(vault.data.containsKey('icourse-token:张三'), isFalse);
     });
+
+    test('privatetoken 写入独立键，解绑后一起删除', () async {
+      SharedPreferences.setMockInitialValues({});
+      final vault = _MemoryVault();
+      final store = AccountStore.withVault(vault);
+      await store.addOrUpdate(Account(username: '张三', password: 'star-secret'));
+
+      final bound = await store.bindIcourseToken(
+        '张三',
+        token: 'secret-token',
+        privateToken: 'private-token',
+        icourseUsername: 'student01',
+        icourseUserId: '1001',
+      );
+      expect(bound, isNotNull);
+      expect(bound!.hasIcoursePrivateToken, isTrue);
+      expect(vault.data['icourse-private-token:张三'], 'private-token');
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('xlf_accounts'), isNot(contains('private-token')));
+
+      final reloaded = AccountStore.withVault(vault);
+      final accounts = await reloaded.load();
+      expect(accounts.single.icoursePrivateToken, 'private-token');
+
+      await reloaded.clearIcourse('张三');
+      expect(vault.data.containsKey('icourse-private-token:张三'), isFalse);
+    });
+
+    test('解绑未来学苑时同时清除 privatetoken', () {
+      final account = Account(
+        username: '张三',
+        icourseToken: 'token',
+        icoursePrivateToken: 'private-token',
+        icourseConnected: true,
+      );
+      final cleared = account.copyWith(clearIcourse: true);
+      expect(cleared.icourseToken, isEmpty);
+      expect(cleared.icoursePrivateToken, isEmpty);
+    });
   });
 
   group('未来学苑登录链接', () {
@@ -536,6 +579,27 @@ void main() {
         ),
         'abc123',
       );
+    });
+
+    test('刚登录的三段 token 同时返回 privatetoken', () {
+      final encoded = base64Url
+          .encode(utf8.encode('siteid:::abc123:::private456'))
+          .replaceAll('=', '');
+      final parsed = icourseLaunchTokenFromUrl('myxlf://token=$encoded');
+      expect(parsed, isNotNull);
+      expect(parsed!.token, 'abc123');
+      expect(parsed.privateToken, 'private456');
+      expect(parsed.hasPrivateToken, isTrue);
+    });
+
+    test('复用旧 token 时只有两段，没有 privatetoken', () {
+      final encoded = base64Url
+          .encode(utf8.encode('siteid:::abc123'))
+          .replaceAll('=', '');
+      final parsed = icourseLaunchTokenFromUrl('myxlf://token=$encoded');
+      expect(parsed!.token, 'abc123');
+      expect(parsed.privateToken, isNull);
+      expect(parsed.hasPrivateToken, isFalse);
     });
 
     test('非法 token 返回 null', () {

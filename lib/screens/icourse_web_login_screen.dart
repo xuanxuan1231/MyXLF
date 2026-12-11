@@ -27,10 +27,14 @@ class IcourseLoginResult {
   const IcourseLoginResult({
     required this.token,
     required this.profile,
+    this.privateToken,
     this.account,
   });
 
   final String token;
+
+  /// 与 [token] 配对的私有 token；刚完成登录时由 launch.php 返回。
+  final String? privateToken;
   final IcourseProfile profile;
   final Account? account;
 }
@@ -79,6 +83,9 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
   String? _error;
   late DateTime _startedAt;
 
+  /// 同一次登录流程复用同一个 passport，避免登录回跳与自动重试使用不同值。
+  late final String _passport = randomIcoursePassport();
+
   /// Windows / Linux 没有内嵌 WebView，使用独立的系统登录窗口。
   bool get _useDesktopWindow => icourseDesktopLoginSupported;
 
@@ -90,7 +97,7 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
         .replace(
           queryParameters: {
             'service': kIcourseService,
-            'passport': randomIcoursePassport(),
+            'passport': _passport,
             'urlscheme': kIcourseUrlScheme,
           },
         )
@@ -140,9 +147,9 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
         launchUrl: _launchUrl,
         loginFallbackUrl: _loginFallbackUrl,
         forceLogin: widget.forceLogin || clearCookies,
-        onToken: (token) {
+        onToken: (launchToken) {
           if (!mounted) return;
-          unawaited(_complete(token));
+          unawaited(_complete(launchToken));
         },
         onError: (message) {
           if (!mounted) return;
@@ -271,10 +278,12 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
     if (widget.forceLogin) {
       await _clearWebCookies();
       if (!mounted) return;
-      controller.loadRequest(Uri.parse(_loginFallbackUrl));
-    } else {
-      controller.loadRequest(Uri.parse(_launchUrl));
+      // WebView 清理 Cookie 后立即加载 launch.php，确保走完 Moodle 的
+      // 重新登录流程，而不是复用旧会话直接拿到没有 privatetoken 的 token。
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      if (!mounted) return;
     }
+    controller.loadRequest(Uri.parse(_launchUrl));
   }
 
   Future<void> _clearWebCookies() async {
@@ -305,16 +314,18 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
       _autoLaunchScheduled = false;
       _completing = false;
     });
-    _controller?.loadRequest(Uri.parse(_loginFallbackUrl));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    if (!mounted) return;
+    _controller?.loadRequest(Uri.parse(_launchUrl));
   }
 
   bool _maybeHandleToken(String url) {
     if (_handledToken || _completing) return false;
     if (!url.contains('://token=')) return false;
-    final token = icourseTokenFromLaunchUrl(url);
-    if (token == null) return false;
+    final launchToken = icourseLaunchTokenFromUrl(url);
+    if (launchToken == null) return false;
     _handledToken = true;
-    _complete(token);
+    _complete(launchToken);
     return true;
   }
 
@@ -392,8 +403,10 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
     controller.loadRequest(Uri.parse(_launchUrl));
   }
 
-  Future<void> _complete(String token) async {
+  Future<void> _complete(IcourseLaunchToken launchToken) async {
     if (!mounted) return;
+    final token = launchToken.token;
+    final privateToken = launchToken.privateToken;
     final desktopSession = _desktopSession;
     _desktopSession = null;
     if (desktopSession != null) unawaited(desktopSession.close());
@@ -403,13 +416,17 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
       _desktopWindowOpen = false;
     });
     try {
-      final profile = await IcourseClient.instance.adoptToken(token);
+      final profile = await IcourseClient.instance.adoptToken(
+        token,
+        privateToken: privateToken,
+      );
       Account? updated;
       final target = widget.account;
       if (target != null) {
         updated = await AccountStore.instance.bindIcourseToken(
           target.username,
           token: token,
+          privateToken: privateToken,
           icourseUsername: profile.username,
           icourseUserId: profile.userId.toString(),
           icourseFullName: profile.fullName,
@@ -432,6 +449,7 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
               final rebound = await AccountStore.instance.bindIcourseToken(
                 conflict.username,
                 token: token,
+                privateToken: privateToken,
                 icourseUsername: profile.username,
                 icourseUserId: profile.userId.toString(),
                 icourseFullName: profile.fullName,
@@ -458,6 +476,7 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
               Navigator.of(context).pop(
                 IcourseLoginResult(
                   token: token,
+                  privateToken: privateToken,
                   profile: profile,
                   account: activated,
                 ),
@@ -486,6 +505,27 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
           return;
         }
       }
+      if (widget.forceLogin && !launchToken.hasPrivateToken) {
+        // 站点复用了旧 token 且未返回 privatetoken；提示用户重新走一次
+        // 完整的登录流程，而不是静默回到「需要重新登录」状态。
+        IcourseTelemetry.loginFailed(
+          durationMs: DateTime.now().difference(_startedAt).inMilliseconds,
+          reason: 'missing_private_token',
+          errorType: 'IcourseLaunchToken',
+        );
+        AppLog.instance.warn(
+          '未来学苑登录未返回 privatetoken',
+          attributes: {'user_id': profile.userId},
+        );
+        if (!mounted) return;
+        setState(() {
+          _completing = false;
+          _error =
+              '登录成功，但没有获得网页会话凭证。请点击「重新登录」再试一次；'
+              '如果仍然失败，请先在未来学苑退出登录。';
+        });
+        return;
+      }
       AppLog.instance.info(
         '未来学苑 WebView 登录成功',
         attributes: {'user_id': profile.userId},
@@ -495,7 +535,12 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
       );
       if (!mounted) return;
       Navigator.of(context).pop(
-        IcourseLoginResult(token: token, profile: profile, account: updated),
+        IcourseLoginResult(
+          token: token,
+          privateToken: privateToken,
+          profile: profile,
+          account: updated,
+        ),
       );
     } on IcourseException catch (e) {
       IcourseClient.instance.clearSession();
@@ -531,6 +576,11 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
     }
     final controller = _controller;
     if (controller == null) return;
+    if (widget.forceLogin) {
+      // 重新登录时先清掉 WebView Cookie，避免旧会话直接放行。
+      unawaited(_restartLogin());
+      return;
+    }
     _startedAt = DateTime.now();
     IcourseTelemetry.loginStarted();
     setState(() {
@@ -542,9 +592,7 @@ class _IcourseWebLoginScreenState extends State<IcourseWebLoginScreen> {
       _autoLaunchScheduled = false;
       _completing = false;
     });
-    controller.loadRequest(
-      Uri.parse(widget.forceLogin ? _loginFallbackUrl : _launchUrl),
-    );
+    controller.loadRequest(Uri.parse(_launchUrl));
   }
 
   @override

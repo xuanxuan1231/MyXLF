@@ -29,7 +29,7 @@ Future<IcourseDesktopLoginSession?> openIcourseDesktopLogin({
   required String launchUrl,
   required String loginFallbackUrl,
   required bool forceLogin,
-  required void Function(String token) onToken,
+  required void Function(IcourseLaunchToken token) onToken,
   required void Function(String message) onError,
   required void Function() onClosed,
 }) async {
@@ -51,6 +51,9 @@ Future<IcourseDesktopLoginSession?> openIcourseDesktopLogin({
       await WebviewWindow.clearAll(
         windows: WindowsWebviewOptions(userDataFolder: userDataFolder),
       );
+      // WebKitGTK 的站点数据清理是异步的；等待一小段时间再创建登录窗口，
+      // 避免新窗口仍然带着旧会话。
+      await Future<void>.delayed(const Duration(milliseconds: 600));
     } catch (_) {
       // 清理失败不阻止打开登录窗口；用户仍可在窗口内退出旧会话。
     }
@@ -75,11 +78,11 @@ Future<IcourseDesktopLoginSession?> openIcourseDesktopLogin({
   final session = _DesktopLoginSession(webview, state);
 
   bool tryHandleToken(String url) {
-    final token = icourseTokenFromLaunchUrl(url);
-    if (token == null || state.handledToken) return false;
+    final launchToken = icourseLaunchTokenFromUrl(url);
+    if (launchToken == null || state.handledToken) return false;
     state.handledToken = true;
     unawaited(session.close());
-    onToken(token);
+    onToken(launchToken);
     return true;
   }
 
@@ -133,7 +136,7 @@ Future<IcourseDesktopLoginSession?> openIcourseDesktopLogin({
   );
 
   try {
-    await webview.launch(forceLogin ? loginFallbackUrl : launchUrl);
+    await webview.launch(launchUrl);
   } catch (e) {
     await session.close();
     onError('无法加载未来学苑登录页：$e');

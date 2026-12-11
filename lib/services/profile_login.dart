@@ -25,11 +25,13 @@ class PendingProfileLogin {
     required this.xlfResult,
   }) : provider = LoginProvider.xlf,
        icourseToken = null,
+       icoursePrivateToken = null,
        icourseProfile = null;
 
   const PendingProfileLogin.icourse({
     required String this.icourseToken,
     required IcourseProfile this.icourseProfile,
+    this.icoursePrivateToken,
   }) : provider = LoginProvider.icourse,
        xlfUsername = null,
        xlfPassword = null,
@@ -45,6 +47,9 @@ class PendingProfileLogin {
   /// 未来学苑 token 与站点资料（仅 [LoginProvider.icourse]）。
   final String? icourseToken;
   final IcourseProfile? icourseProfile;
+
+  /// 与 token 配对的私有 token；仅刚完成登录时才会返回。
+  final String? icoursePrivateToken;
 
   bool get isXlf => provider == LoginProvider.xlf;
 
@@ -225,6 +230,7 @@ Future<Account> createProfileFromLogin(PendingProfileLogin login) async {
       lastLoginAt: now,
       icourseUsername: login.icourseProfile!.username,
       icourseToken: login.icourseToken ?? '',
+      icoursePrivateToken: login.icoursePrivateToken ?? '',
       icourseUserId: login.icourseProfile!.userId.toString(),
       icourseFullName: login.icourseProfile!.fullName,
       icourseSiteUrl: login.icourseProfile!.siteUrl,
@@ -253,6 +259,7 @@ Future<Account?> bindLoginToProfile(
       return AccountStore.instance.bindIcourseToken(
         profile.username,
         token: login.icourseToken ?? '',
+        privateToken: login.icoursePrivateToken,
         icourseUsername: icourse.username,
         icourseUserId: icourse.userId.toString(),
         icourseFullName: icourse.fullName,
@@ -317,6 +324,7 @@ Future<Account> activateProfileSessions(Account account) async {
     if (needsRestore && current.canRestoreIcourse) {
       final profile = await IcourseClient.instance.restoreFromToken(
         current.icourseToken,
+        privateToken: current.icoursePrivateToken,
       );
       if (profile != null) {
         current = current.copyWith(
