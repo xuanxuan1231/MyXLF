@@ -18,6 +18,7 @@ import '../theme/responsive.dart';
 import '../widgets/app_pull_to_refresh.dart';
 import '../widgets/app_top_bar.dart';
 import '../widgets/beta_notice.dart';
+import '../widgets/icourse_private_token_notice.dart';
 import '../widgets/icourse_web_link_button.dart';
 import '../widgets/offline_notice.dart';
 import 'icourse_web_login_screen.dart';
@@ -77,6 +78,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _icourseLoading = false;
   bool _icourseAuthError = false;
   String? _icourseError;
+  bool _reloggingIn = false;
 
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
@@ -295,6 +297,21 @@ class _HomeScreenState extends State<HomeScreen> {
       schoolYearId: _schoolYearId,
       testSemester: _testSemester,
     );
+  }
+
+  /// 重新登录未来学苑以保存评分复核所需的 privatetoken。
+  Future<void> _reloginForDisputes() async {
+    if (_reloggingIn) return;
+    setState(() => _reloggingIn = true);
+    final ok = await reloginIcourseForDisputes(
+      context,
+      icourseUserId:
+          IcourseClient.instance.profile?.userId.toString() ??
+          widget.account.icourseUserId,
+    );
+    if (!mounted) return;
+    setState(() => _reloggingIn = false);
+    if (ok) await _loadIcourse(force: true);
   }
 
   /// 加载 icourse 课程与混合时间线。
@@ -626,9 +643,14 @@ class _HomeScreenState extends State<HomeScreen> {
               ..._buildContentSlivers(visibleExams),
             ] else if (_source == _HomeSource.icourse) ...[
               SliverToBoxAdapter(child: _buildHomeBetaNotice()),
+              if (!IcourseClient.instance.canUseWebPlugin)
+                SliverToBoxAdapter(child: _buildHomeDisputeNotice()),
               ..._buildIcourseSlivers(),
-            ] else
+            ] else ...[
+              if (!IcourseClient.instance.canUseWebPlugin)
+                SliverToBoxAdapter(child: _buildHomeDisputeNotice()),
               ..._buildMixedSlivers(),
+            ],
           ],
         ),
       ),
@@ -647,6 +669,22 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         child: const BetaNoticeBanner(
           message: '未来学苑数据与课程 / 测验回顾仍在 Beta 测试中，显示效果可能调整。',
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHomeDisputeNotice() {
+    return LayoutBuilder(
+      builder: (context, constraints) => Padding(
+        padding: centeredPadding(
+          constraints.maxWidth,
+          maxWidth: AppLayout.contentMaxWidth,
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        ),
+        child: IcoursePrivateTokenNotice(
+          busy: _reloggingIn,
+          onRelogin: _reloginForDisputes,
         ),
       ),
     );

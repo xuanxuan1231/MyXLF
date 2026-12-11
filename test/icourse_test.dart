@@ -616,6 +616,95 @@ void main() {
       expect(first, isNot(second));
     });
   });
+
+  group('未来学苑评分复核', () {
+    test('解析网页注入的 DisputeHistory', () {
+      const html = '''
+<script>
+//<![CDATA[
+var DisputeHistory = [{"slot":"3","originalgrade":"6.00000","originalcomment":"<p>原始评语</p>","selfgrade":"8.00000","selfcomment":"示例说明：希望复核该题得分","teachergrade":"8.00000","teachercomment":"","status":"1"}];var DisputeConfig = {"enabled":true};
+//]]>
+</script>
+''';
+      final records = IcourseDisputeRecord.parseHistory(html);
+      expect(records, hasLength(1));
+      expect(records.single.slot, 3);
+      expect(records.single.status, IcourseDisputeStatus.processed);
+      expect(records.single.originalGrade, 6);
+      expect(records.single.selfGrade, 8);
+      expect(records.single.teacherGrade, 8);
+      expect(records.single.originalComment, '<p>原始评语</p>');
+      expect(records.single.selfComment, '示例说明：希望复核该题得分');
+      expect(records.single.teacherComment, isEmpty);
+    });
+
+    test('没有记录时返回空列表', () {
+      expect(
+        IcourseDisputeRecord.parseHistory('var DisputeHistory = [];'),
+        isEmpty,
+      );
+      expect(IcourseDisputeRecord.parseHistory(''), isEmpty);
+      expect(IcourseDisputeRecord.parseHistory('<html></html>'), isEmpty);
+    });
+
+    test('处理状态映射', () {
+      expect(IcourseDisputeStatus.fromValue('0'), IcourseDisputeStatus.pending);
+      expect(
+        IcourseDisputeStatus.fromValue('1'),
+        IcourseDisputeStatus.processed,
+      );
+      expect(
+        IcourseDisputeStatus.fromValue('2'),
+        IcourseDisputeStatus.rejected,
+      );
+      expect(
+        IcourseDisputeStatus.fromValue('99'),
+        IcourseDisputeStatus.pending,
+      );
+    });
+
+    test('仅已评分主观题支持复核', () {
+      IcourseQuestion question(String type, {double? mark, double? maxMark}) {
+        return IcourseQuestion(
+          slot: 1,
+          type: type,
+          questionNumber: '1',
+          html: '',
+          mark: mark,
+          maxMark: maxMark,
+        );
+      }
+
+      expect(
+        question('essay', mark: 9, maxMark: 10).supportsScoreDispute,
+        isTrue,
+      );
+      expect(
+        question('multichoice', mark: 1, maxMark: 1).supportsScoreDispute,
+        isFalse,
+      );
+      expect(question('essay').supportsScoreDispute, isFalse);
+      expect(question('essay', maxMark: 10).supportsScoreDispute, isFalse);
+    });
+
+    test('quiz 解析 coursemodule，attempt 解析 uniqueid', () {
+      final quiz = IcourseQuiz.fromJson({
+        'id': 1001,
+        'course': 200,
+        'coursemodule': 300,
+        'name': '示例小测',
+      });
+      expect(quiz.courseModule, 300);
+
+      final attempt = IcourseQuizAttempt.fromJson({
+        'id': 4001,
+        'quiz': 1001,
+        'userid': 5001,
+        'uniqueid': 6001,
+      });
+      expect(attempt.uniqueId, 6001);
+    });
+  });
 }
 
 /// 测试用内存密码存储。

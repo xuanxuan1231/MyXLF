@@ -8,6 +8,7 @@ import '../services/icourse_links.dart';
 import '../services/icourse_telemetry.dart';
 import '../theme/responsive.dart';
 import '../widgets/beta_notice.dart';
+import '../widgets/icourse_private_token_notice.dart';
 import '../widgets/icourse_score_style.dart';
 import '../widgets/icourse_web_link_button.dart';
 import '../widgets/report_page_scaffold.dart';
@@ -32,6 +33,7 @@ class _IcourseCourseScreenState extends State<IcourseCourseScreen> {
   IcourseCourseDetail? _detail;
   bool _loading = true;
   String? _error;
+  bool _reloggingIn = false;
 
   @override
   void initState() {
@@ -78,6 +80,18 @@ class _IcourseCourseScreenState extends State<IcourseCourseScreen> {
         _loading = false;
       });
     }
+  }
+
+  Future<void> _reloginForDisputes() async {
+    if (_reloggingIn) return;
+    setState(() => _reloggingIn = true);
+    final ok = await reloginIcourseForDisputes(
+      context,
+      icourseUserId: IcourseClient.instance.profile?.userId.toString(),
+    );
+    if (!mounted) return;
+    setState(() => _reloggingIn = false);
+    if (ok) await _load();
   }
 
   @override
@@ -128,6 +142,13 @@ class _IcourseCourseScreenState extends State<IcourseCourseScreen> {
           padding: padding,
           children: [
             const BetaNoticeBanner(message: '未来学苑课程与测验数据为 Beta 功能，展示内容可能调整。'),
+            if (!IcourseClient.instance.canUseWebPlugin) ...[
+              const SizedBox(height: 12),
+              IcoursePrivateTokenNotice(
+                busy: _reloggingIn,
+                onRelogin: _reloginForDisputes,
+              ),
+            ],
             const SizedBox(height: 12),
             _buildSummaryCard(detail),
             const SizedBox(height: 20),

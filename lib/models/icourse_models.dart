@@ -239,6 +239,7 @@ class IcourseQuiz {
     required this.id,
     required this.course,
     required this.name,
+    this.courseModule = 0,
     this.intro = '',
     this.timeOpen = 0,
     this.timeClose = 0,
@@ -253,6 +254,9 @@ class IcourseQuiz {
   final int id;
   final int course;
   final String name;
+
+  /// 课程模块 ID（`coursemodule` / `cmid`），网页插件提交时需要。
+  final int courseModule;
   final String intro;
 
   /// 开放 / 截止时间（秒级时间戳，0 表示未设置）。
@@ -281,6 +285,7 @@ class IcourseQuiz {
       id: _asInt(json['id']),
       course: _asInt(json['course']),
       name: _decodeEntities(_asString(json['name'])),
+      courseModule: _asInt(json['coursemodule']),
       intro: _htmlToText(_asString(json['intro'])),
       timeOpen: _asInt(json['timeopen']),
       timeClose: _asInt(json['timeclose']),
@@ -308,6 +313,7 @@ class IcourseQuizAttempt {
     this.sumGrades,
     this.preview = false,
     this.currentPage = 0,
+    this.uniqueId = 0,
     this.gradeItemMarks = const [],
   });
 
@@ -319,6 +325,11 @@ class IcourseQuizAttempt {
   final int timeStart;
   final int timeFinish;
   final int timeModified;
+
+  /// 作答的 question usage id，网页端评分复核的 `questionid` 参数。
+  ///
+  /// 只有 `mod_quiz_get_attempt_review` 会返回；作答列表接口可能为 0。
+  final int uniqueId;
 
   /// 本次作答总得分（原始分）；接口未返回时为 null。
   final double? sumGrades;
@@ -350,6 +361,7 @@ class IcourseQuizAttempt {
       sumGrades: _asDoubleOrNull(json['sumgrades']),
       preview: json['preview'] == true || _asInt(json['preview']) == 1,
       currentPage: _asInt(json['currentpage']),
+      uniqueId: _asInt(json['uniqueid']),
       gradeItemMarks: [
         for (final item in _asList(json['gradeitemmarks']))
           IcourseGradeItemMark.fromJson(_asMap(item)),
@@ -421,6 +433,98 @@ class IcourseAttemptReview {
   }
 }
 
+/// 评分复核（成绩异议）处理状态。
+enum IcourseDisputeStatus {
+  pending('待处理'),
+  processed('已处理'),
+  rejected('已驳回');
+
+  const IcourseDisputeStatus(this.label);
+
+  final String label;
+
+  static IcourseDisputeStatus fromValue(Object? value) {
+    final code = value is num
+        ? value.toInt()
+        : int.tryParse(value?.toString() ?? '');
+    return switch (code) {
+      1 => IcourseDisputeStatus.processed,
+      2 => IcourseDisputeStatus.rejected,
+      _ => IcourseDisputeStatus.pending,
+    };
+  }
+}
+
+/// 一条评分复核记录。
+///
+/// 网页端把记录直接注入回顾页的 `var DisputeHistory = [...]`，字段包括
+/// 原始分、学生自评分、教师处理分以及三方评语。未处理的异议不会出现在
+/// 这里，只有教师处理（改分）后才会返回。
+class IcourseDisputeRecord {
+  const IcourseDisputeRecord({
+    required this.slot,
+    required this.status,
+    this.originalGrade,
+    this.selfGrade,
+    this.teacherGrade,
+    this.originalComment = '',
+    this.selfComment = '',
+    this.teacherComment = '',
+  });
+
+  final int slot;
+  final IcourseDisputeStatus status;
+  final double? originalGrade;
+  final double? selfGrade;
+  final double? teacherGrade;
+  final String originalComment;
+  final String selfComment;
+  final String teacherComment;
+
+  factory IcourseDisputeRecord.fromJson(Map<String, dynamic> json) {
+    return IcourseDisputeRecord(
+      slot: _asInt(json['slot']),
+      status: IcourseDisputeStatus.fromValue(json['status']),
+      originalGrade: _asDoubleOrNull(json['originalgrade']),
+      selfGrade: _asDoubleOrNull(json['selfgrade']),
+      teacherGrade: _asDoubleOrNull(json['teachergrade']),
+      originalComment: _asString(json['originalcomment']),
+      selfComment: _asString(json['selfcomment']),
+      teacherComment: _asString(json['teachercomment']),
+    );
+  }
+
+  /// 从测验回顾页 HTML 中解析复核记录。
+  static List<IcourseDisputeRecord> parseHistory(String html) {
+    if (html.isEmpty) return const [];
+    RegExpMatch? match;
+    for (final pattern in [
+      RegExp(
+        r'var DisputeHistory\s*=\s*(\[.*?\]);\s*var DisputeConfig',
+        dotAll: true,
+      ),
+      RegExp(r'var DisputeHistory\s*=\s*(\[.*?\]);', dotAll: true),
+    ]) {
+      match = pattern.firstMatch(html);
+      if (match != null) break;
+    }
+    if (match == null) return const [];
+    try {
+      final decoded = jsonDecode(match.group(1)!);
+      if (decoded is! List) return const [];
+      return [
+        for (final item in decoded)
+          if (item is Map)
+            IcourseDisputeRecord.fromJson(
+              item.map((key, value) => MapEntry(key.toString(), value)),
+            ),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+}
+
 /// 回顾页面的附加信息（总体反馈等）。
 class IcourseAdditionalData {
   const IcourseAdditionalData({
@@ -484,6 +588,16 @@ class IcourseQuestion {
   bool get isPartial => !isFullMark && !isZero;
 
   bool get isAnswered => content.myAnswer.trim().isNotEmpty;
+
+  /// 是否提供网页端「评分复核」入口。
+  ///
+  /// 与 `local_dispute` 插件默认的题型一致（主观题、说明题），并且只有
+  /// 已经评分的题目才能提交成绩异议。
+  bool get supportsScoreDispute {
+    final lowerType = type.toLowerCase();
+    if (lowerType != 'essay' && lowerType != 'description') return false;
+    return mark != null;
+  }
 
   /// 用于展示的得分；未作答时接口可能不返回 mark，此时按 0 分展示。
   double? get displayMark {

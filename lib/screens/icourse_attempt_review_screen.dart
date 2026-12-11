@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
 
 import '../models/icourse_models.dart';
 import '../services/app_log.dart';
 import '../services/icourse_client.dart';
+import '../services/icourse_dispute_service.dart';
 import '../services/icourse_links.dart';
 import '../services/icourse_telemetry.dart';
 import '../services/log_sanitizer.dart';
@@ -13,6 +16,8 @@ import '../theme/app_theme.dart';
 import '../widgets/math_text.dart';
 import '../theme/responsive.dart';
 import '../widgets/beta_notice.dart';
+import '../widgets/icourse_dispute_sheet.dart';
+import '../widgets/icourse_private_token_notice.dart';
 import '../widgets/icourse_score_style.dart';
 import '../widgets/icourse_web_link_button.dart';
 import '../widgets/report_page_scaffold.dart';
@@ -57,6 +62,12 @@ class _IcourseAttemptReviewScreenState
   late IcourseQuizAttempt _attempt;
   late List<IcourseQuizAttempt> _attempts;
 
+  /// 已处理的评分复核记录；未处理的异议网页端也不返回。
+  List<IcourseDisputeRecord> _disputes = const [];
+  bool _loadingDisputes = false;
+  final Set<int> _submittedSlots = <int>{};
+  bool _reloggingIn = false;
+
   @override
   void initState() {
     super.initState();
@@ -77,6 +88,9 @@ class _IcourseAttemptReviewScreenState
       _attempt = attempt;
       _review = null;
       _filter = _QuestionFilter.all;
+      _disputes = const [];
+      _loadingDisputes = false;
+      _submittedSlots.clear();
     });
     IcourseTelemetry.attemptReviewOpened(
       quizId: widget.quiz.id,
@@ -143,8 +157,14 @@ class _IcourseAttemptReviewScreenState
       if (!mounted) return;
       setState(() {
         _review = review;
+        if (review.attempt.id == _attempt.id) {
+          _attempt = review.attempt;
+        }
         _loading = false;
       });
+      if (review.questions.any((question) => question.supportsScoreDispute)) {
+        unawaited(_loadDisputes());
+      }
     } catch (e) {
       IcourseTelemetry.attemptReviewFailed(
         quizId: widget.quiz.id,
@@ -162,6 +182,60 @@ class _IcourseAttemptReviewScreenState
         _loading = false;
       });
     }
+  }
+
+  /// 加载网页端注入的复核记录。
+  ///
+  /// 未处理的异议不会出现在网页记录里；这里静默失败，不阻断作答回顾。
+  Future<void> _loadDisputes() async {
+    final attemptId = _attempt.id;
+    if (!IcourseClient.instance.canUseWebPlugin) {
+      if (mounted) {
+        setState(() {
+          _disputes = const [];
+          _loadingDisputes = false;
+        });
+      }
+      return;
+    }
+    if (mounted) setState(() => _loadingDisputes = true);
+    try {
+      final records = await IcourseDisputeService.instance.fetchHistory(
+        attemptId: attemptId,
+        courseModule: widget.quiz.courseModule,
+      );
+      if (!mounted || _attempt.id != attemptId) return;
+      setState(() {
+        _disputes = records;
+        _loadingDisputes = false;
+      });
+    } catch (e) {
+      logDisputeError('加载记录', e);
+      if (!mounted || _attempt.id != attemptId) return;
+      setState(() => _loadingDisputes = false);
+    }
+  }
+
+  Future<void> _reloginForDisputes() async {
+    if (_reloggingIn) return;
+    setState(() => _reloggingIn = true);
+    final ok = await reloginIcourseForDisputes(
+      context,
+      icourseUserId: IcourseClient.instance.profile?.userId.toString(),
+    );
+    if (!mounted) return;
+    setState(() => _reloggingIn = false);
+    if (ok) await _load();
+  }
+
+  List<IcourseDisputeRecord> _disputesForSlot(int slot) => [
+    for (final record in _disputes)
+      if (record.slot == slot) record,
+  ];
+
+  IcourseDisputeRecord? _latestDisputeForSlot(int slot) {
+    final records = _disputesForSlot(slot);
+    return records.isEmpty ? null : records.last;
   }
 
   List<IcourseQuestion> get _questions {
@@ -281,6 +355,13 @@ class _IcourseAttemptReviewScreenState
           padding: padding,
           children: [
             const BetaNoticeBanner(message: '逐题回顾为 Beta 功能，公式、图片与题型展示可能调整。'),
+            if (!IcourseClient.instance.canUseWebPlugin) ...[
+              const SizedBox(height: 12),
+              IcoursePrivateTokenNotice(
+                busy: _reloggingIn,
+                onRelogin: _reloginForDisputes,
+              ),
+            ],
             const SizedBox(height: 12),
             _buildSummaryCard(review),
             if (review.additionalData.isNotEmpty) ...[
@@ -450,7 +531,14 @@ class _IcourseAttemptReviewScreenState
       gap: 2,
       padding: EdgeInsets.zero,
       onTap: (index) => _showQuestionDetails(questions[index]),
-      itemBuilder: (_, index) => _QuestionRow(question: questions[index]),
+      itemBuilder: (_, index) {
+        final question = questions[index];
+        return _QuestionRow(
+          question: question,
+          dispute: _latestDisputeForSlot(question.slot),
+          disputeSubmitted: _submittedSlots.contains(question.slot),
+        );
+      },
     );
   }
 
@@ -459,13 +547,14 @@ class _IcourseAttemptReviewScreenState
     final textTheme = Theme.of(context).textTheme;
     final status = _statusOf(context, question);
     final feedback = _feedbackOf(question);
+    final disputeRecords = _disputesForSlot(question.slot);
 
     showM3EModalBottomSheet<void>(
       context: context,
       constraints: context.useSideNavigation
           ? const BoxConstraints(maxWidth: 680)
           : null,
-      builder: (ctx) => M3EBottomSheet(
+      builder: (_) => M3EBottomSheet(
         showDragHandle: true,
         title: Row(
           children: [
@@ -531,6 +620,43 @@ class _IcourseAttemptReviewScreenState
                 const SizedBox(height: 12),
                 _MarkersBlock(markers: question.content.markers),
               ],
+              if (disputeRecords.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                _DisputeHistoryPanel(
+                  records: disputeRecords,
+                  footer: _canRequestReview(question)
+                      ? _DisputeActionButton(
+                          submitted: _submittedSlots.contains(question.slot),
+                          onPressed: () => _openDisputeDialog(question),
+                        )
+                      : null,
+                ),
+              ] else if (_canRequestReview(question)) ...[
+                const SizedBox(height: 12),
+                if (_loadingDisputes) ...[
+                  Row(
+                    children: [
+                      M3ECircularProgressIndicator(
+                        size: 16,
+                        strokeWidth: 2,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '正在加载复核记录…',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                _DisputeActionButton(
+                  submitted: _submittedSlots.contains(question.slot),
+                  onPressed: () => _openDisputeDialog(question),
+                ),
+              ],
               if (feedback.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 _Block(
@@ -548,12 +674,391 @@ class _IcourseAttemptReviewScreenState
       ),
     );
   }
+
+  bool _canRequestReview(IcourseQuestion question) =>
+      _attempt.isFinished && question.supportsScoreDispute;
+
+  int _questionIdOf(IcourseQuestion question) {
+    if (_attempt.uniqueId > 0) return _attempt.uniqueId;
+    final match =
+        RegExp(r'id="question-(\d+)-').firstMatch(question.html) ??
+        RegExp(r'q(\d+):').firstMatch(question.html);
+    return int.tryParse(match?.group(1) ?? '') ?? 0;
+  }
+
+  Future<void> _openDisputeDialog(IcourseQuestion question) async {
+    if (!mounted) return;
+    if (!IcourseClient.instance.canUseWebPlugin) {
+      await _showReloginRequired();
+      return;
+    }
+    final questionId = _questionIdOf(question);
+    final courseModule = widget.quiz.courseModule;
+    if (courseModule <= 0 || questionId <= 0) {
+      _showSnackBar('无法确定该题的课程信息，请稍后重试');
+      return;
+    }
+    final submitted = await showM3EModalBottomSheet<bool>(
+      context: context,
+      constraints: context.useSideNavigation
+          ? const BoxConstraints(maxWidth: 680)
+          : null,
+      // buildIcourseDisputeSheet 直接返回 M3EBottomSheet，避免
+      // showM3EModalBottomSheet 再包一层、导致内边距翻倍。
+      builder: (_) => buildIcourseDisputeSheet(
+        question: question,
+        onSubmit: (grade, comment) =>
+            IcourseDisputeService.instance.submitDispute(
+              courseModule: courseModule,
+              attemptId: _attempt.id,
+              slot: question.slot,
+              questionId: questionId,
+              selfGrade: grade,
+              selfComment: comment,
+            ),
+      ),
+    );
+    if (!mounted || submitted != true) return;
+    setState(() => _submittedSlots.add(question.slot));
+    _showSnackBar('异议通知已成功发送，等待课程教师处理');
+    unawaited(_loadDisputes());
+  }
+
+  Future<void> _showReloginRequired() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('需要重新登录'),
+        content: const Text(
+          'MyXLF 需要以网页会话形式提交评分复核。这需要你重新登录一次'
+          '未来学苑，获取用于自动登录网页会话的凭证。通常只需要执行一次'
+          '重登录操作。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('重新登录'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _reloginForDisputes();
+    }
+  }
+
+  void _showSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
+    );
+  }
+}
+
+class _DisputeActionButton extends StatelessWidget {
+  const _DisputeActionButton({
+    required this.submitted,
+    required this.onPressed,
+  });
+
+  final bool submitted;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      child: FilledButton.tonalIcon(
+        onPressed: submitted ? null : onPressed,
+        icon: Icon(
+          submitted
+              ? Icons.check_circle_outline_rounded
+              : Icons.rate_review_outlined,
+          size: 20,
+        ),
+        label: Text(submitted ? '已提交，等待老师处理' : '评分复核'),
+        style: FilledButton.styleFrom(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DisputeHistoryPanel extends StatefulWidget {
+  const _DisputeHistoryPanel({required this.records, this.footer});
+
+  final List<IcourseDisputeRecord> records;
+  final Widget? footer;
+
+  @override
+  State<_DisputeHistoryPanel> createState() => _DisputeHistoryPanelState();
+}
+
+class _DisputeHistoryPanelState extends State<_DisputeHistoryPanel> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final appColors = AppColors.of(context);
+    final textTheme = Theme.of(context).textTheme;
+    final latest = widget.records.last;
+    final color = switch (latest.status) {
+      IcourseDisputeStatus.processed => appColors.success,
+      IcourseDisputeStatus.rejected => scheme.error,
+      IcourseDisputeStatus.pending => appColors.warning,
+    };
+    final summary =
+        '${formatScoreValue(latest.originalGrade)} → '
+        '${formatScoreValue(latest.teacherGrade)}';
+
+    return Container(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Column(
+        children: [
+          Semantics(
+            button: true,
+            expanded: _expanded,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() => _expanded = !_expanded),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.history_rounded,
+                      size: 18,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        '评分复核记录',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _Tag(
+                      text: latest.status.label,
+                      background: color.withValues(alpha: 0.14),
+                      foreground: color,
+                    ),
+                    const Spacer(),
+                    Text(
+                      summary,
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    AnimatedRotation(
+                      turns: _expanded ? 0.5 : 0,
+                      duration: const Duration(milliseconds: 180),
+                      child: Icon(
+                        Icons.expand_more_rounded,
+                        size: 20,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Divider(height: 1, color: scheme.outlineVariant),
+                  for (var i = 0; i < widget.records.length; i++) ...[
+                    const SizedBox(height: 10),
+                    _DisputeRecordView(record: widget.records[i]),
+                    if (i < widget.records.length - 1) ...[
+                      const SizedBox(height: 12),
+                      Divider(height: 1, color: scheme.outlineVariant),
+                    ],
+                  ],
+                ],
+              ),
+            ),
+          if (widget.footer != null) ...[
+            Divider(height: 1, color: scheme.outlineVariant),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+              child: widget.footer!,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _DisputeRecordView extends StatelessWidget {
+  const _DisputeRecordView({required this.record});
+
+  final IcourseDisputeRecord record;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: _DisputeScore(
+                label: '原始分',
+                value: formatScoreValue(record.originalGrade),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: Icon(
+                Icons.arrow_forward_rounded,
+                size: 15,
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+              ),
+            ),
+            Expanded(
+              child: _DisputeScore(
+                label: '自评分',
+                value: formatScoreValue(record.selfGrade),
+                placeholder: '未填写',
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: Icon(
+                Icons.arrow_forward_rounded,
+                size: 15,
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+              ),
+            ),
+            Expanded(
+              child: _DisputeScore(
+                label: '处理分',
+                value: formatScoreValue(record.teacherGrade),
+                placeholder: '待处理',
+                highlight: true,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _DisputeField(label: '原始评语', text: record.originalComment),
+        const SizedBox(height: 8),
+        _DisputeField(label: '学生说明', text: record.selfComment),
+        const SizedBox(height: 8),
+        _DisputeField(label: '教师评语', text: record.teacherComment),
+      ],
+    );
+  }
+}
+
+class _DisputeScore extends StatelessWidget {
+  const _DisputeScore({
+    required this.label,
+    required this.value,
+    this.placeholder,
+    this.highlight = false,
+  });
+
+  final String label;
+  final String value;
+  final String? placeholder;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final isEmpty = value == '—' && placeholder != null;
+    return Column(
+      children: [
+        Text(
+          label,
+          style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          isEmpty ? placeholder! : value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w800,
+            color: highlight ? scheme.primary : scheme.onSurface,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DisputeField extends StatelessWidget {
+  const _DisputeField({required this.label, required this.text});
+
+  final String label;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final value = text.trim();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 2),
+        if (value.isEmpty)
+          Text(
+            '无',
+            style: textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          )
+        else
+          _QuestionMathText(value, style: textTheme.bodySmall),
+      ],
+    );
+  }
 }
 
 class _QuestionRow extends StatelessWidget {
-  const _QuestionRow({required this.question});
+  const _QuestionRow({
+    required this.question,
+    this.dispute,
+    this.disputeSubmitted = false,
+  });
 
   final IcourseQuestion question;
+  final IcourseDisputeRecord? dispute;
+  final bool disputeSubmitted;
 
   @override
   Widget build(BuildContext context) {
@@ -562,6 +1067,7 @@ class _QuestionRow extends StatelessWidget {
     final status = _statusOf(context, question);
     final content = question.content;
     final summary = _summaryOf(question);
+    final disputeTag = _disputeTagStyle(context, dispute, disputeSubmitted);
 
     return M3EListItem(
       contentPadding: const EdgeInsets.fromLTRB(14, 9, 12, 9),
@@ -580,6 +1086,12 @@ class _QuestionRow extends StatelessWidget {
             background: scheme.secondaryContainer,
             foreground: scheme.onSecondaryContainer,
           ),
+          if (disputeTag != null)
+            _Tag(
+              text: disputeTag.label,
+              background: disputeTag.background,
+              foreground: disputeTag.foreground,
+            ),
         ],
       ),
       supportingText: Text(
@@ -605,6 +1117,45 @@ class _QuestionRow extends StatelessWidget {
       ),
     );
   }
+}
+
+class _DisputeTag {
+  const _DisputeTag({
+    required this.label,
+    required this.background,
+    required this.foreground,
+  });
+
+  final String label;
+  final Color background;
+  final Color foreground;
+}
+
+_DisputeTag? _disputeTagStyle(
+  BuildContext context,
+  IcourseDisputeRecord? dispute,
+  bool submitted,
+) {
+  if (dispute == null && !submitted) return null;
+  final scheme = Theme.of(context).colorScheme;
+  final appColors = AppColors.of(context);
+  if (dispute == null) {
+    return _DisputeTag(
+      label: '待处理',
+      background: appColors.warning.withValues(alpha: 0.16),
+      foreground: appColors.warning,
+    );
+  }
+  final (label, color) = switch (dispute.status) {
+    IcourseDisputeStatus.processed => ('已复核', appColors.success),
+    IcourseDisputeStatus.rejected => ('已驳回', scheme.error),
+    IcourseDisputeStatus.pending => ('待处理', appColors.warning),
+  };
+  return _DisputeTag(
+    label: label,
+    background: color.withValues(alpha: 0.14),
+    foreground: color,
+  );
 }
 
 String _summaryOf(IcourseQuestion question) {
@@ -656,30 +1207,27 @@ class _AnswerBlock extends StatelessWidget {
     final hasCorrect = content.correctAnswer.isNotEmpty;
     final myAnswer = content.myAnswer.isEmpty ? '未作答' : content.myAnswer;
 
-    return M3ESegmentedList(
-      itemCount: 1,
-      outerRadius: 18,
-      padding: const EdgeInsets.all(14),
-      itemBuilder: (_, __) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    // 简答题的答案（通常是图片）直接放在「我的作答」卡片里，
+    // 不再外套一层 M3ESegmentedList，避免出现两层卡片。
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _AnswerBox(
+          label: '我的作答',
+          value: myAnswer,
+          valueColor: status.color,
+          background: status.background,
+        ),
+        if (hasCorrect) ...[
+          const SizedBox(height: 10),
           _AnswerBox(
-            label: '我的作答',
-            value: myAnswer,
-            valueColor: status.color,
-            background: status.background,
+            label: '正确答案',
+            value: content.correctAnswer,
+            valueColor: scheme.onSurface,
+            background: scheme.surfaceContainerHighest,
           ),
-          if (hasCorrect) ...[
-            const SizedBox(height: 10),
-            _AnswerBox(
-              label: '正确答案',
-              value: content.correctAnswer,
-              valueColor: scheme.onSurface,
-              background: scheme.surfaceContainerHighest,
-            ),
-          ],
         ],
-      ),
+      ],
     );
   }
 }
