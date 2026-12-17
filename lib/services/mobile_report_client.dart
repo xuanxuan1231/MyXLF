@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 
 import '../config.dart';
+import 'network_retry.dart';
 import 'xlf_exceptions.dart';
 
 /// 标记移动版报告请求：跳过公共会话守卫，由调用方自行处理微信端登录。
@@ -119,6 +120,7 @@ class MobileReportClient {
       return;
     }
 
+    // 登录表单提交会建立会话，不能自动重试（retryable 默认 false）。
     final response = await _postFormResponse(kWeChatLoginCheckUrl, {
       'j_username': _credentials.username,
       'j_password': _credentials.password,
@@ -172,7 +174,8 @@ class MobileReportClient {
   }
 
   Future<String> _postForm(String url, Map<String, String> fields) async {
-    final response = await _postFormResponse(url, fields);
+    // 报告入口 / 切换考试 / 拉取报告都是只读查询，可安全重试。
+    final response = await _postFormResponse(url, fields, retryable: true);
     return response.data.toString();
   }
 
@@ -180,6 +183,7 @@ class MobileReportClient {
     String url,
     Map<String, String> fields, {
     bool followRedirects = true,
+    bool retryable = false,
   }) {
     return _dio.post(
       url,
@@ -188,7 +192,10 @@ class MobileReportClient {
         contentType: Headers.formUrlEncodedContentType,
         responseType: ResponseType.plain,
         followRedirects: followRedirects,
-        extra: const {kAuxRequestExtra: true},
+        extra: {
+          kAuxRequestExtra: true,
+          if (retryable) kRetryableRequestExtra: true,
+        },
       ),
     );
   }

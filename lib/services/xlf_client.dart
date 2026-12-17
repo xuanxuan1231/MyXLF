@@ -12,6 +12,7 @@ import 'mobile_report_client.dart';
 import 'aes_crypto.dart';
 import 'app_log.dart';
 import 'dio_platform.dart';
+import 'network_retry.dart';
 import 'parsers.dart';
 import 'xlf_exceptions.dart';
 import 'xlf_telemetry.dart';
@@ -177,6 +178,8 @@ class XlfClient {
     }
     // 会话过期检测 + 静默重登（须在 CookieManager 之后注册，以便重试时带上新 Cookie）。
     _dio.interceptors.add(_SessionGuardInterceptor(this));
+    // 网络自动重试：仅幂等请求，登录等带副作用的请求显式排除。
+    _dio.interceptors.add(NetworkRetryInterceptor(_dio));
     // 网络诊断：只记录失败与慢请求，且不包含查询参数 / 请求体。
     _dio.interceptors.add(_NetworkLogInterceptor());
   }
@@ -1058,7 +1061,14 @@ class XlfClient {
         'Accept': '*/*',
       },
       responseType: ResponseType.plain,
-      extra: loginRequest ? const {'xlf_login_request': true} : null,
+      extra: loginRequest
+          ? const {
+              'xlf_login_request': true,
+              // 校验账号密码 / 解锁码的 DWR 请求不能自动重试：
+              // 超时后重发可能放大失败次数并触发账号锁定。
+              kNoRetryRequestExtra: true,
+            }
+          : const {kRetryableRequestExtra: true},
     );
   }
 
@@ -1447,7 +1457,13 @@ class XlfClient {
           contentType: Headers.formUrlEncodedContentType,
           responseType: ResponseType.plain,
           followRedirects: followRedirects,
-          extra: loginRequest ? const {'xlf_login_request': true} : null,
+          extra: loginRequest
+              ? const {
+                  'xlf_login_request': true,
+                  // 登录表单提交会建立会话，不能自动重试。
+                  kNoRetryRequestExtra: true,
+                }
+              : const {kRetryableRequestExtra: true},
         ),
       ),
     );

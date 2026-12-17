@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import '../config.dart';
 import '../models/icourse_models.dart';
 import 'app_log.dart';
+import 'network_retry.dart';
 
 /// icourse / Moodle 接口异常。
 class IcourseException implements Exception {
@@ -40,14 +41,20 @@ class IcourseClient {
 
   static final IcourseClient instance = IcourseClient._();
 
-  late final Dio _dio = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 20),
-      receiveTimeout: const Duration(seconds: 30),
-      followRedirects: true,
-      validateStatus: (status) => status != null && status < 500,
-    ),
-  );
+  late final Dio _dio = _createDio();
+
+  Dio _createDio() {
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 20),
+        receiveTimeout: const Duration(seconds: 30),
+        followRedirects: true,
+        validateStatus: (status) => status != null && status < 500,
+      ),
+    );
+    dio.interceptors.add(NetworkRetryInterceptor(dio));
+    return dio;
+  }
 
   String? _token;
   String? _privateToken;
@@ -504,6 +511,9 @@ class IcourseClient {
         options: Options(
           contentType: Headers.formUrlEncodedContentType,
           responseType: ResponseType.plain,
+          // 本客户端只调用只读 Web Service（成绩 / 测验 / 作答回顾），
+          // 可作为幂等查询自动重试；提交类写操作在独立服务中默认不重试。
+          extra: const {kRetryableRequestExtra: true},
         ),
       );
       final text = response.data ?? '';

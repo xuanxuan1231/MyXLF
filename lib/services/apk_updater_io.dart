@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'apk_updater_types.dart';
+import 'network_retry.dart';
 
 /// Android 应用内更新实现。
 class ApkUpdater {
@@ -73,23 +74,35 @@ class ApkUpdater {
       ),
     );
 
-    try {
-      await dio.download(
-        url,
-        file.path,
-        cancelToken: cancelToken,
-        deleteOnError: true,
-        onReceiveProgress: onProgress,
-      );
-    } on DioException catch (e) {
-      if (CancelToken.isCancel(e)) {
-        throw ApkUpdateException('已取消下载');
+    const maxAttempts = 3;
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await dio.download(
+          url,
+          file.path,
+          cancelToken: cancelToken,
+          deleteOnError: true,
+          onReceiveProgress: onProgress,
+        );
+        break;
+      } on DioException catch (e) {
+        if (CancelToken.isCancel(e)) {
+          throw ApkUpdateException('已取消下载');
+        }
+        // 下载中断（连接重置 / 超时）时删除半截文件后重试。
+        if (attempt + 1 < maxAttempts && isRetryableDioException(e)) {
+          await _deleteQuietly(file);
+          await Future<void>.delayed(
+            Duration(milliseconds: 400 * (attempt + 1)),
+          );
+          continue;
+        }
+        await _deleteQuietly(file);
+        throw ApkUpdateException('安装包下载失败，请检查网络后重试');
+      } catch (_) {
+        await _deleteQuietly(file);
+        throw ApkUpdateException('安装包下载失败，请检查网络后重试');
       }
-      await _deleteQuietly(file);
-      throw ApkUpdateException('安装包下载失败，请检查网络后重试');
-    } catch (_) {
-      await _deleteQuietly(file);
-      throw ApkUpdateException('安装包下载失败，请检查网络后重试');
     }
 
     final length = await file.length();

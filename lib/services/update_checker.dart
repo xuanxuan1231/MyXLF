@@ -1,4 +1,6 @@
 import 'package:dio/dio.dart';
+
+import 'network_retry.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -79,13 +81,19 @@ class UpdateChecker {
   static const String autoCheckPreferenceKey = 'update_auto_check';
 
   /// 独立 Dio 实例：请求公开清单，不继承登录会话与自签名证书配置。
-  final Dio _dio = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 10),
-      receiveTimeout: const Duration(seconds: 10),
-      headers: const {'Accept': 'application/json'},
-    ),
-  );
+  late final Dio _dio = _createDio();
+
+  Dio _createDio() {
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 10),
+        headers: const {'Accept': 'application/json'},
+      ),
+    );
+    dio.interceptors.add(NetworkRetryInterceptor(dio));
+    return dio;
+  }
 
   /// 当前应用版本号（不含构建号）。
   Future<String> currentVersion() async {

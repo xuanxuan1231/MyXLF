@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
 import 'app_log.dart';
 import 'log_sanitizer.dart';
+import 'network_retry.dart';
 import 'telemetry.dart';
 import 'uuid.dart';
 
@@ -212,21 +213,26 @@ class SupportService {
   /// 测试可用它拿到与线上完全一致的 [BaseOptions]（尤其是 `validateStatus`），
   /// 再替换 [Dio.httpClientAdapter] 返回内存响应，从而不发起真实网络请求。
   @visibleForTesting
-  Dio createClient() => Dio(
-    BaseOptions(
-      baseUrl: kPosthogHost,
-      connectTimeout: const Duration(seconds: 20),
-      sendTimeout: const Duration(seconds: 20),
-      receiveTimeout: const Duration(seconds: 25),
-      headers: const {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-      },
-      // 4xx / 5xx 都交给 _send 统一读取服务端返回的错误信息。
-      // 若在这里让 5xx 抛异常，会被当成网络错误，服务端的 detail 也会丢失。
-      validateStatus: (status) => status != null && status < 600,
-    ),
-  );
+  Dio createClient() {
+    final dio = Dio(
+      BaseOptions(
+        baseUrl: kPosthogHost,
+        connectTimeout: const Duration(seconds: 20),
+        sendTimeout: const Duration(seconds: 20),
+        receiveTimeout: const Duration(seconds: 25),
+        headers: const {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+        },
+        // 4xx / 5xx 都交给 _send 统一读取服务端返回的错误信息。
+        // 若在这里让 5xx 抛异常，会被当成网络错误，服务端的 detail 也会丢失。
+        validateStatus: (status) => status != null && status < 600,
+      ),
+    );
+    // GET 查询自动重试；新建工单 / 回复工单是 POST，默认不重试。
+    dio.interceptors.add(NetworkRetryInterceptor(dio));
+    return dio;
+  }
 
   /// 测试专用：覆盖编译期 token。
   ///

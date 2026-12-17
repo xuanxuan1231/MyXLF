@@ -6,6 +6,7 @@ import '../config.dart';
 import '../models/icourse_models.dart';
 import 'app_log.dart';
 import 'icourse_client.dart';
+import 'network_retry.dart';
 
 /// 评分复核提交结果。
 class IcourseDisputeSubmitResult {
@@ -129,8 +130,17 @@ class IcourseDisputeService {
     return session;
   }
 
+  /// 创建带自动重试拦截器的临时 Dio。
+  ///
+  /// 默认只有 GET 重试；自动登录密钥与评分异议提交都是 POST，不会自动重发。
+  Dio _createDio(BaseOptions options) {
+    final dio = Dio(options);
+    dio.interceptors.add(NetworkRetryInterceptor(dio));
+    return dio;
+  }
+
   Future<String> _requestAutologinKey(String token, String privateToken) async {
-    final dio = Dio(
+    final dio = _createDio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 20),
         receiveTimeout: const Duration(seconds: 30),
@@ -151,6 +161,8 @@ class IcourseDisputeService {
         options: Options(
           contentType: Headers.formUrlEncodedContentType,
           responseType: ResponseType.plain,
+          // 生成密钥有 6 分钟冷却限制，超时不能自动重发。
+          extra: const {kNoRetryRequestExtra: true},
         ),
       );
       final map = _decodeJsonObject(response.data ?? '');
@@ -184,7 +196,7 @@ class IcourseDisputeService {
     required int userId,
     required String token,
   }) async {
-    final dio = Dio(
+    final dio = _createDio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 20),
         receiveTimeout: const Duration(seconds: 30),
@@ -255,7 +267,7 @@ class IcourseDisputeService {
   }
 
   Future<String> _getHtml(String url, String cookie) async {
-    final dio = Dio(
+    final dio = _createDio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 20),
         receiveTimeout: const Duration(seconds: 30),
@@ -286,7 +298,7 @@ class IcourseDisputeService {
     _DisputeSession session,
     List<Map<String, dynamic>> payload,
   ) async {
-    final dio = Dio(
+    final dio = _createDio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 20),
         receiveTimeout: const Duration(seconds: 30),
@@ -305,6 +317,8 @@ class IcourseDisputeService {
         options: Options(
           contentType: Headers.jsonContentType,
           responseType: ResponseType.plain,
+          // 提交成绩异议有副作用，不能自动重发。
+          extra: const {kNoRetryRequestExtra: true},
         ),
       );
       return response.data ?? '';
