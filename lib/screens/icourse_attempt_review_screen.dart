@@ -1066,8 +1066,24 @@ class _QuestionRow extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final status = _statusOf(context, question);
     final content = question.content;
-    final summary = _summaryOf(question);
+    final optionLabels = content.options
+        .where((option) => option.label.isNotEmpty)
+        .toList();
     final disputeTag = _disputeTagStyle(context, dispute, disputeSubmitted);
+    final supportingText = optionLabels.isEmpty
+        ? null
+        : SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < optionLabels.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 4),
+                  _OptionLetterChip(option: optionLabels[i]),
+                ],
+              ],
+            ),
+          );
 
     return M3EListItem(
       contentPadding: const EdgeInsets.fromLTRB(14, 9, 12, 9),
@@ -1094,14 +1110,7 @@ class _QuestionRow extends StatelessWidget {
             ),
         ],
       ),
-      supportingText: Text(
-        summary.isEmpty
-            ? (content.questionText.isEmpty ? '暂无题目内容' : content.questionText)
-            : summary,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-      ),
+      supportingText: supportingText,
       trailing: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.end,
@@ -1158,40 +1167,12 @@ _DisputeTag? _disputeTagStyle(
   );
 }
 
-String _summaryOf(IcourseQuestion question) {
-  final parts = <String>[];
-  final content = question.content;
-  if (content.questionText.isNotEmpty) {
-    parts.add(_shortenText(stripMathForPreview(content.questionText), 80));
-  }
-  if (content.options.isNotEmpty) {
-    final selected = content.myOptionLabels;
-    parts.add(selected.isEmpty ? '未作答' : '你选 $selected');
-  } else if (content.orderingItems.isNotEmpty) {
-    parts.add('共 ${content.orderingItems.length} 项');
-  } else if (content.myAnswer.isNotEmpty) {
-    parts.add(
-      '我的作答 ${_shortenText(stripMathForPreview(content.myAnswer), 50)}',
-    );
-  } else if (question.stateClass.toLowerCase().contains('notanswered') ||
-      question.state == 'gaveup') {
-    parts.add('未作答');
-  }
-  return parts.join(' · ');
-}
-
 /// 选择题的选项行已经标出正确答案时，去掉解析开头重复的「【答案】」行。
 String _feedbackOf(IcourseQuestion question) {
   final feedback = question.content.feedback.trim();
   if (question.content.options.isEmpty) return feedback;
   // 只删纯选项字母的答案行；含公式或文字时保留，避免误删解析。
   return feedback.replaceFirst(RegExp(r'^【答案】[A-Ha-h、,，\s]*\n+'), '').trim();
-}
-
-String _shortenText(String text, int maxLength) {
-  final value = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-  if (value.length <= maxLength) return value;
-  return '${value.substring(0, maxLength)}…';
 }
 
 class _AnswerBlock extends StatelessWidget {
@@ -1284,37 +1265,13 @@ class _OptionRow extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final textTheme = theme.textTheme;
-    final appColors = AppColors.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
     final isCorrect = option.correct;
     final isWrong = option.isSelectedWrong;
-    final isSelected = option.selected;
-
-    // 浅色主题下把绿色压深一档，保证小字号状态文字的对比度。
-    final successColor = isDark
-        ? appColors.success
-        : Color.alphaBlend(
-            Colors.black.withValues(alpha: 0.24),
-            appColors.success,
-          );
-    final accent = isWrong
-        ? scheme.error
-        : (isCorrect ? successColor : scheme.onSurfaceVariant);
-    final fill = isWrong
-        ? scheme.errorContainer
-        : (isCorrect && isSelected
-              ? Color.alphaBlend(
-                  appColors.success.withValues(alpha: isDark ? 0.22 : 0.14),
-                  scheme.surfaceContainerLowest,
-                )
-              : scheme.surfaceContainer);
-    final border = isWrong
-        ? scheme.error.withValues(alpha: 0.7)
-        : (isCorrect ? successColor.withValues(alpha: 0.8) : null);
-    final statusLabel = isWrong
-        ? '选择错误'
-        : (isCorrect ? (isSelected ? '选择正确' : '正确答案') : null);
+    final visual = _optionVisual(context, option);
+    final accent = visual.accent;
+    final fill = visual.fill;
+    final border = visual.border;
+    final statusLabel = visual.statusLabel;
 
     // 首尾项使用大圆角，中间项保持小圆角，与列表的分段样式一致。
     const outer = Radius.circular(18);
@@ -1366,6 +1323,93 @@ class _OptionRow extends StatelessWidget {
               ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OptionVisual {
+  const _OptionVisual({
+    required this.accent,
+    required this.fill,
+    required this.border,
+    required this.statusLabel,
+  });
+
+  final Color accent;
+  final Color fill;
+  final Color? border;
+  final String? statusLabel;
+}
+
+_OptionVisual _optionVisual(BuildContext context, IcourseAnswerOption option) {
+  final theme = Theme.of(context);
+  final scheme = theme.colorScheme;
+  final appColors = AppColors.of(context);
+  final isDark = theme.brightness == Brightness.dark;
+
+  final isCorrect = option.correct;
+  final isWrong = option.isSelectedWrong;
+  final isSelected = option.selected;
+
+  // 浅色主题下把绿色压深一档，保证小字号状态文字的对比度。
+  final successColor = isDark
+      ? appColors.success
+      : Color.alphaBlend(
+          Colors.black.withValues(alpha: 0.24),
+          appColors.success,
+        );
+  final accent = isWrong
+      ? scheme.error
+      : (isCorrect ? successColor : scheme.onSurfaceVariant);
+  final fill = isWrong
+      ? scheme.errorContainer
+      : (isCorrect && isSelected
+            ? Color.alphaBlend(
+                appColors.success.withValues(alpha: isDark ? 0.22 : 0.14),
+                scheme.surfaceContainerLowest,
+              )
+            : scheme.surfaceContainer);
+  final border = isWrong
+      ? scheme.error.withValues(alpha: 0.7)
+      : (isCorrect ? successColor.withValues(alpha: 0.8) : null);
+  final statusLabel = isWrong
+      ? '选择错误'
+      : (isCorrect ? (isSelected ? '选择正确' : '正确答案') : null);
+  return _OptionVisual(
+    accent: accent,
+    fill: fill,
+    border: border,
+    statusLabel: statusLabel,
+  );
+}
+
+/// 列表项内的选项字母：沿用 Sheet 中选项行的颜色、描边与填充。
+class _OptionLetterChip extends StatelessWidget {
+  const _OptionLetterChip({required this.option});
+
+  final IcourseAnswerOption option;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final visual = _optionVisual(context, option);
+    final border = visual.border;
+    return Container(
+      width: 24,
+      height: 24,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: visual.fill,
+        border: border == null ? null : Border.all(color: border),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Text(
+        option.label,
+        style: textTheme.labelMedium?.copyWith(
+          color: visual.accent,
+          fontWeight: FontWeight.w700,
         ),
       ),
     );
